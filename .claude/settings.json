@@ -38,7 +38,8 @@
 			"Bash(node .claude/hooks/mark-reviewed.mjs)",
 			"Bash(git branch:*)"
 		],
-		"deny": ["Read(./.dev.vars)", "Edit(./.dev.vars)", "Write(./.dev.vars)"]
+		"deny": ["Read(./.dev.vars)", "Edit(./.dev.vars)"],
+		"defaultMode": "default"
 	},
 	"hooks": {
 		"PreToolUse": [
