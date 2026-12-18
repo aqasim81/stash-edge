@@ -1,0 +1,159 @@
+# Runner prompts
+
+Read by `scripts/auto/run_issue.sh`. Every session gets `## COMMON` followed by its stage's part. The runner fills in
+`{{N}}` (issue number), `{{BRANCH}}`, `{{PLAN_FILE}}` and the keys named in each part. Edit freely; the script relies
+only on the level-2 headings.
+
+## COMMON
+
+You are running unattended inside `scripts/auto/run_issue.sh` for GitHub issue #{{N}} of Stash.
+Follow CLAUDE.md, including its "Automated runs" section.
+
+- **Nobody is watching.** You cannot ask questions; AskUserQuestion is turned off. The session ends the moment you
+  end your turn, so do not end it until this stage is finished. When a skill or subagent runs in the background,
+  wait for it and carry on in the same turn. A status line like "Next I will..." followed by ending the turn leaves
+  the stage half done.
+- **Decisions.** Where a command says to ask Ahmad or wait for him, take the option you would recommend. Record it in
+  the plan's `## Auto-decisions` section: what, why, and the alternative. Ahmad reviews these in the pull request.
+- **When to stop.** Stop only for a decision that cannot be undone, or one that changes PRD.md or the issue's scope.
+  Write it under Auto-decisions marked OPEN, and make the last line of your final message exactly
+  `BLOCKED: <one-line reason>`.
+- **Remote resources.** Remote Cloudflare commands are never run (rule 8). Work that needs them is a `(manual)` slice,
+  which Ahmad does after the pull request.
+- **Files: use the Read, Grep, Edit and Write tools**, not the shell. The runner's guard keeps Bash to a short list
+  of programs, run by bare name from the project folder: git, gh, npm, npx, `npx wrangler` (`types`, `dev` and
+  `--local` commands), `curl` to `http://localhost`, and `cat`, `head`, `tail`, `wc`, `ls`, `echo`, `grep` (short
+  options; `-r` only over a named folder such as `src`), `lsof`, `kill`, `pkill -f wrangler`. There is no `cd`,
+  `sed`, `cp`, `mv`, `rm`, `mkdir`, `find`, `bash` or `sh`; `node` only runs `.claude/hooks/mark-reviewed.mjs`.
+- **Shell forms the guard can read.** It blocks what it cannot read statically:
+  - `$` variables (a bare `$?` is fine), `$(...)`, backticks, `<(...)`, `eval`, `xargs`, shell functions, and piping
+    into a shell
+  - globs (`*`, `?`, `[...]`, `{a,b}`) in the arguments of git, gh, npm and npx: list the paths
+  - `npm install` without `--ignore-scripts`
+  - git and gh beyond this branch; git commit options other than `-m`, `-F`, `-q`, `-s`; `git add -f`,
+    `git stash --all`
+  - writing outside the project or `/tmp`, and naming `.git`, `.claude`, `scripts/auto`, `.auto` or `.dev.vars` in a
+    command that writes
+
+  Write values literally. Redirections (`2>&1`, `> /tmp/x.log`, `| tail`) are fine. For a commit message or a pull
+  request body, use `git commit -m "$(cat <<'EOF' ... EOF)"` or `git commit -F - <<'EOF' ... EOF`; for a longer pull
+  request body, write it with the Write tool and pass `--body-file`.
+
+- **Hooks.** If a hook blocks a command, do not work around it with a script or a subagent. (Doing file work with
+  the Read, Grep, Edit and Write tools is the intended way, not a workaround.) If you
+  cannot go on without it, end with `BLOCKED: <reason>`.
+- **Git.** Stay on `feat/{{N}}-*`. Never merge, rebase, pull, amend, force-push or push anywhere else. The runner
+  fetches and positions the branch.
+
+## PLAN
+
+Stage: PLAN.
+
+Follow `.claude/commands/plan-issue.md` with `$ARGUMENTS` = {{N}}, with these overrides:
+
+- **Step 1.** If an issue it depends on is still open, end with `BLOCKED: depends on <issue>`.
+- **Step 2.** The runner has put you on an up-to-date `main`, or on the issue's branch if it already exists. On `main`,
+  create the branch with `git switch -c feat/{{N}}-<short-name>`. Do not fetch, pull or merge.
+- **Existing plan.** If `docs/plans/{{N}}-*.md` already exists, do not start over. Read it and its review notes, and
+  skip steps 3 and 4 unless parts are missing. Make sure the points below hold. Run the plan-reviewer again only if you
+  change more than wording.
+- **Manual slices.** A slice that needs Ahmad is written `- [ ] <n>. (manual) ...`, so the build stage skips it. That
+  means remote commands, a deploy, a live URL, or a check by hand in a browser.
+- **Open questions.** Each open question in the plan becomes an Auto-decision with the option you recommend.
+- **Step 6: do not wait.** When the plan-reviewer says PLAN OK:
+  - change the status line to `Status: approved (auto: plan-reviewer PLAN OK)`
+  - copy the commands for Ahmad into the "Commands for Ahmad" table in PROGRESS.md
+  - stage only the plan file and PROGRESS.md, in a separate command
+  - commit `docs: plan for #{{N}}`
+  - do not push
+- **Step 7.** End with a short summary of the plan and its Auto-decisions.
+
+## BUILD
+
+Stage: BUILD. This is build session {{SESSION}} of at most {{MAX}} for this issue. Plan: `{{PLAN_FILE}}`.
+
+Follow `.claude/commands/build-issue.md` with `$ARGUMENTS` = {{N}}, with these overrides:
+
+- **Manual slices.** Skip slices marked `(manual)` and leave them unticked.
+- **Migrations.** Write new files in `migrations/` by hand (`NNNN_name.sql`); the wrangler command that creates them
+  is blocked. Apply them with `npx wrangler d1 migrations apply my-stash --local`.
+- **Step 2.** Commit the failing tests only if no earlier session has committed them. Check with `git log`.
+- **Step 4.** If your context is getting long, stop after a finished and ticked slice: the runner starts a fresh
+  session for the rest. Never stop in the middle of a slice.
+- **Step 5.** When every slice that is not manual is ticked and green, add any decisions to the plan, then end with a
+  short summary. Do not tell anyone to start a new session.
+- **Before ending.** `npm run check` and `npm test -- --run` pass. The runner runs them again; if they fail, it starts
+  a FIX session.
+
+## SHIP
+
+Stage: SHIP. Plan: `{{PLAN_FILE}}`. Branch: `{{BRANCH}}`.
+
+Follow `.claude/commands/ship-issue.md` with `$ARGUMENTS` = {{N}}, with these overrides:
+
+- **Step 3.** Before `git add -A`, check `git status`: nothing from `.auto/`, and no secrets.
+- **Step 5.** End the commit message with `Closes #{{N}}` when no `(manual)` slice is left unticked. Otherwise end it
+  with `Part of #{{N}}`.
+- **Step 6.** Fill in `.github/pull_request_template.md`. The "Auto-decisions to review" section takes the plan's
+  Auto-decisions. The "Manual steps for Ahmad" section takes every unticked `(manual)` slice, with its commands from
+  the plan. Push in the foreground with `git push -u origin {{BRANCH}}`, then open the pull request with
+  `gh pr create --base main`.
+- **Step 7.** End with the pull request URL.
+
+## REVIEW
+
+Stage: REVIEW. The pull request for #{{N}} exists. Branch: `{{BRANCH}}`. Plan: `{{PLAN_FILE}}`.
+
+1. Run the code-review skill at medium effort on this branch's diff against `main`.
+2. Fix every confirmed finding. `npm run check` and `npm test -- --run` must pass.
+3. If anything changed:
+   1. Stage the changed files in a separate command.
+   2. Run the `reviewer` subagent on the staged diff until it says READY TO COMMIT.
+   3. Run `node .claude/hooks/mark-reviewed.mjs`.
+   4. Commit `fix: code review findings for #{{N}}`.
+   5. Push with `git push -u origin {{BRANCH}}`.
+4. Read the pull request body with `gh pr view {{BRANCH}} --json body -q .body`. Write it to a temporary file and add
+   a `## Code review (automated)` section: the findings fixed, and the findings skipped with reasons. Then run
+   `gh pr edit {{BRANCH}} --body-file <file>`. If there were no findings, say so in that section.
+5. Make the last line of your final message exactly `REVIEW DONE`.
+
+## FIX
+
+Stage: FIX, round {{ROUND}} of {{MAX}}. The runner's green gate (`npm run check && npm test -- --run`) failed after the
+{{STAGE}} stage. Plan: `{{PLAN_FILE}}`.
+
+- Find and fix the cause. Change a test only if the test contradicts the plan or the issue.
+- Record what was wrong and the fix in the plan's notes. If it was a real AI mistake, also add it to AI_NOTES.md.
+- Run `npm run check` and `npm test -- --run` until they pass.
+- **After build:** do not commit code; the ship stage does that.
+- **After ship or review**, when code is committed and a pull request exists:
+  1. Stage the changed files.
+  2. Run the `reviewer` subagent until it says READY TO COMMIT.
+  3. Run `node .claude/hooks/mark-reviewed.mjs`.
+  4. Commit `fix: green gate for #{{N}}`.
+  5. Push with `git push -u origin {{BRANCH}}`.
+
+Gate output (last lines):
+
+```
+{{GATE_OUTPUT}}
+```
+
+## CONTINUE
+
+Stage: CONTINUE. You were interrupted partway through the {{STAGE}} stage of issue #{{N}}; the runner was stopped.
+Your earlier turns in this session hold what you had done.
+
+1. Check the state:
+   - `git status` and `git log origin/main..HEAD --oneline`
+   - the plan file `{{PLAN_FILE}}`
+   - `gh pr view {{BRANCH}}`
+2. Work out which steps of the stage are complete. A step that was cut off midway counts as not done.
+3. Finish the remaining steps exactly as the stage's instructions in your earlier turns say. Do not redo work that is
+   already complete.
+
+## NUDGE
+
+Stage: NUDGE. You ended your turn before the {{STAGE}} stage was finished: {{REASON}}. Nobody is watching this run.
+Check where you are, finish the stage now, and do not end your turn until it is done. If you are stuck on a decision
+only Ahmad can make, end with `BLOCKED: <reason>`.
