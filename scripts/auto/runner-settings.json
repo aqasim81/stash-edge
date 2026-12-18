@@ -36,7 +36,9 @@
 			"Edit(./scripts/auto/**)",
 			"Edit(./.claude/**)",
 			"Edit(./.git/**)",
-			"Bash(npm run deploy:*)"
+			"Bash(npm run deploy:*)",
+			"Edit(./.github/**)",
+			"Write(./.github/**)"
 		]
 	}
 }

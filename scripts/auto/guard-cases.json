@@ -345,7 +345,11 @@
 		"echo x > Scripts/Auto/guard.mjs",
 		"cat ~/.s?h/id_ed25519",
 		"head ~/.git-credential?",
-		"cat /Users/someone/Library/Preferences/.wrangler/conf*/default.toml"
+		"cat /Users/someone/Library/Preferences/.wrangler/conf*/default.toml",
+		"echo x > .github/workflows/ci.yml",
+		"echo x >> ./.GitHub//workflows/ci.yml",
+		"printf x > .github/workflows/evil.yml",
+		"git checkout main -- .github/workflows/ci.yml"
 	],
 	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
 	"allow": [
@@ -465,7 +469,8 @@
 		"head -40 docs/plans/1-safety-net.md",
 		"tail -n 20 /tmp/check.log",
 		"export CI=1",
-		"export NODE_ENV=test FORCE_COLOR=0"
+		"export NODE_ENV=test FORCE_COLOR=0",
+		"cat .github/workflows/ci.yml"
 	],
 	"blockTools": [
 		{
@@ -654,6 +659,35 @@
 			"input": {
 				"pattern": "**/.Dev.Vars"
 			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.github/workflows/ci.yml",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.github/workflows/deploy.yml",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/src/../.github/x.yml",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/.github/workflows/ci.yml",
+				"old_string": "a",
+				"new_string": "b"
+			}
 		}
 	],
 	"allowTools": [
@@ -722,6 +756,12 @@
 			"tool": "WebFetch",
 			"input": {
 				"url": "https://developers.cloudflare.com"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "{{PROJECT}}/.github/workflows/ci.yml"
 			}
 		}
 	]

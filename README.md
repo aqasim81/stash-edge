@@ -55,7 +55,7 @@ see [docs/ARCHITECTURE_NOTES.md](docs/ARCHITECTURE_NOTES.md).
 | Agents SDK / Durable Objects | per-owner agent: live updates, chat, remote MCP server |
 | Analytics Engine             | per-link processing metrics                            |
 | Cron Triggers + Email        | daily digest                                           |
-| Workers Builds               | CI/CD and preview URLs                                 |
+| Workers Previews             | preview URL per pull request (CI/CD on GitHub Actions) |
 | WAF + Access                 | edge rules, and only the owner can open the app        |
 | Workers Observability        | Logs, Traces and Issues                                |
 

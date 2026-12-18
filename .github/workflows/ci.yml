@@ -1,0 +1,72 @@
+# CI and CD for Stash.
+# - check: every pull request and every push to main runs the checks and tests on a clean machine. It has no secrets.
+#   It is the required status check of main, and the unattended runner (scripts/auto) waits for it.
+# - deploy: after check passes on main, apply the D1 migrations to the remote database, then deploy the Worker.
+#   It runs in the GitHub Environment "production", which holds the Cloudflare secrets and accepts only main.
+# Preview deploys per pull request come with issue [13], which adds staging resources so previews never touch
+# production data (PRD 6.11).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to a pull request cancels the older run. Runs on main are never cancelled midway, so no deploy is
+  # cut off; a run still queued on main is replaced by the newest one (its commit is then checked by the newer run).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      # --passWithNoTests: main has no tests until issue #1; once tests exist the flag changes nothing.
+      - run: npx vitest run --passWithNoTests
+
+  # Off until Ahmad sets the repository variable DEPLOY_ENABLED=true (after the secrets; see PROGRESS.md).
+  # The actions are pinned to commit SHAs here, because this job holds the Cloudflare token.
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The token is not in the environment of npm ci and its install scripts, only of the two wrangler steps. The
+      # dependencies themselves come from package-lock.json on main, which only Ahmad can change.
+      - name: Apply D1 migrations to the remote database
+        run: npx wrangler d1 migrations apply my-stash --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the Worker
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

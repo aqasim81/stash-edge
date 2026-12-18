@@ -15,23 +15,23 @@ each with a real job, following Cloudflare's reference architectures and best pr
 
 ## Milestones
 
-| #     | Milestone                                                             | Status   | Phase                |
-| ----- | --------------------------------------------------------------------- | -------- | -------------------- |
-| 1-6   | Setup, Worker, D1, Turnstile, Rate Limiting, Queues, Workflows        | done     |                      |
-| 6b    | Safety net: tests for 1 to 6, first commit, first deploy              | NEXT     | 1 Foundation         |
-| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs   | to do    | 1 Foundation         |
-| 13    | Delivery: GitHub repo, Workers Builds, previews, staging + production | to do    | 1 Foundation         |
-| 7     | Browser Run + R2                                                      | to do    | 2 Content + AI       |
-| 8     | Workers AI + AI Gateway                                               | to do    | 2 Content + AI       |
-| 9     | Vectorize + KV                                                        | to do    | 3 Search + quality   |
-| 16    | Summary evaluation (`npm run eval`)                                   | to do    | 3 Search + quality   |
-| 10+14 | StashAgent per owner: live feed, chat with RAG + Guardrails           | to do    | 4 Agent + operations |
-| 14b   | Remote MCP server `/mcp`                                              | to do    | 4 Agent + operations |
-| 15    | Analytics Engine metrics + `/api/stats`                               | to do    | 4 Agent + operations |
-| 12    | Deploy + Access                                                       | to do    | 4 Agent + operations |
-| 17    | WAF rules on a custom hostname                                        | to do    | 5 Edge hardening     |
-| 18    | Load testing with k6                                                  | to do    | 5 Edge hardening     |
-| 11    | Cron Triggers + Email                                                 | optional | later                |
+| #     | Milestone                                                           | Status   | Phase                |
+| ----- | ------------------------------------------------------------------- | -------- | -------------------- |
+| 1-6   | Setup, Worker, D1, Turnstile, Rate Limiting, Queues, Workflows      | done     |                      |
+| 6b    | Safety net: tests for 1 to 6, first commit, first deploy            | NEXT     | 1 Foundation         |
+| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs | to do    | 1 Foundation         |
+| 13    | Delivery: previews (Workers Previews), staging + production         | to do    | 1 Foundation         |
+| 7     | Browser Run + R2                                                    | to do    | 2 Content + AI       |
+| 8     | Workers AI + AI Gateway                                             | to do    | 2 Content + AI       |
+| 9     | Vectorize + KV                                                      | to do    | 3 Search + quality   |
+| 16    | Summary evaluation (`npm run eval`)                                 | to do    | 3 Search + quality   |
+| 10+14 | StashAgent per owner: live feed, chat with RAG + Guardrails         | to do    | 4 Agent + operations |
+| 14b   | Remote MCP server `/mcp`                                            | to do    | 4 Agent + operations |
+| 15    | Analytics Engine metrics + `/api/stats`                             | to do    | 4 Agent + operations |
+| 12    | Deploy + Access                                                     | to do    | 4 Agent + operations |
+| 17    | WAF rules on a custom hostname                                      | to do    | 5 Edge hardening     |
+| 18    | Load testing with k6                                                | to do    | 5 Edge hardening     |
+| 11    | Cron Triggers + Email                                               | optional | later                |
 
 After each phase: deploy, update the README and the demo script, and check that the walkthrough still takes about 3 minutes.
 
@@ -48,8 +48,12 @@ they carry the delivery, AI, search and quality story.
 
 Remote commands Claude must not run. Claude adds them here; I run them.
 
-| Milestone | Command | Done |
-| --------- | ------- | ---- |
+| Milestone | Command                                                                                                                                                                                                                                                                                | Done |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| CI/CD     | Cloudflare dashboard → My Profile → API Tokens → Create Token → Custom token: Account › Workers Scripts › Edit, Account › D1 › Edit, Account › Queues › Edit, limited to your account. Store it only as a secret of the Environment `production` (below), never as a repository secret |      |
+| CI/CD     | `gh secret set CLOUDFLARE_API_TOKEN --env production` (paste the token)                                                                                                                                                                                                                |      |
+| CI/CD     | `gh secret set CLOUDFLARE_ACCOUNT_ID --env production` (the account id from `npx wrangler whoami`)                                                                                                                                                                                     |      |
+| CI/CD     | After 6b's remote resources exist (6b's commands): `gh variable set DEPLOY_ENABLED --body true`; from then on every push to `main` deploys. Until then the `deploy` job is skipped                                                                                                     |      |
 
 ### 6c. Platform fixes (right after 6b)
 
@@ -69,6 +73,13 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 ## Decisions log
 
 Write one line per decision: what, why, what the alternative was. These are the answers to "why did you choose X?".
+
+- CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
+  merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.
+  The deploy token sits in the GitHub Environment `production`, which only `main` can use, so pull requests (also those
+  from runner sessions) never see it. Alternative: Workers Builds, which deploys well but would leave pull requests
+  without a check that blocks the merge. Preview URLs per pull request come with 13, with staging resources, because
+  previews on production bindings would write to production data.
 
 - Queue in front of the Workflow: Save must answer in under a second and must survive spikes; the queue absorbs bursts
   and retries delivery, the Workflow gives per-step retries and saved progress.

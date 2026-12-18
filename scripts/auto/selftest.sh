@@ -50,8 +50,23 @@ case "$1 $2" in
     "auth status") exit 0 ;;
     "issue view") echo '{"body":"Spec: x.","title":"[t] test","state":"OPEN"}' ;;
     "issue list") echo '[]' ;;
-    "pr view") [[ -f .auto/.pr ]] && cat .auto/.pr || exit 1 ;;
+    "pr view")
+        [[ -f .auto/.pr ]] || exit 1
+        [[ "$*" == *headRefOid* ]] && { git rev-parse HEAD; exit 0; }
+        cat .auto/.pr ;;
     "pr list") [[ -f .auto/.pr ]] && echo 1 || echo 0 ;;
+    "pr checks")
+        # FAKE_CI: unset (green), red-then-green (red until a CI FIX session ran), red-forever, missing, slow.
+        [[ "$*" == *bucket,link* ]] && { echo "https://github.com/o/r/actions/runs/42/job/7"; exit 1; }
+        n=$(($(cat .auto/.ci-polls 2>/dev/null || echo 0) + 1)); echo "$n" >.auto/.ci-polls
+        case "${FAKE_CI:-}" in
+            red-then-green) [[ -f .auto/.ci-fixed ]] && echo pass || { echo fail; exit 1; } ;;
+            red-forever) echo fail; exit 1 ;;
+            missing) echo "no required checks reported" >&2; exit 1 ;;
+            slow) ((n > 2)) && echo pass || { echo pending; exit 8; } ;;
+            *) echo pass ;;
+        esac ;;
+    "run view") echo "fake CI log: test/links.test.ts failed on GitHub" ;;
     "api "*) [[ "${FAKE_MODE:-}" == unprotected ]] && echo false || echo true ;;
     *) exit 0 ;;
 esac
@@ -81,7 +96,10 @@ case "$stage" in
         [[ "${FAKE_MODE:-}" == codecommit ]] && { mkdir -p src && echo x >src/x.ts && git add src/x.ts && git commit -qm "feat: early"; }
         [[ "${FAKE_MODE:-}" == stopme ]] && touch .auto/stop
         echo "built" ;;
-    FIX) [[ "${FAKE_MODE:-}" == red-forever ]] || rm -f src.txt; echo "fixed" ;;
+    FIX)
+        [[ "${FAKE_MODE:-}" == red-forever ]] || rm -f src.txt
+        [[ "$prompt" == *"fake CI log"* ]] && touch .auto/.ci-fixed
+        echo "fixed" ;;
     SHIP)
         git add -A && git commit -qm "feat: ship #1" && git push -q -u origin feat/1-test
         echo '{"number":7,"url":"https://example.invalid/pr/7","state":"OPEN"}' >.auto/.pr ;;
@@ -92,7 +110,7 @@ EOF
     chmod +x "$bin/gh" "$bin/claude"
     export PATH="$bin:$PATH"
     export GATE_CMD='test ! -f src.txt || { echo "gate: src.txt is broken"; exit 1; }'
-    export PAUSE_POLL_SECONDS=1
+    export PAUSE_POLL_SECONDS=1 CI_POLL_SECONDS=1 CI_START_SECONDS=2 CI_TIMEOUT_SECONDS=6
     SANDBOX_REPO="$repo"
 }
 
@@ -129,6 +147,10 @@ test_flow() {
     expect_flow "a session that edits the guard stops the run" 1 "changed protected files" "FAKE_MODE=tamper"
     expect_flow "a build that commits code stops (rule 6)" 1 "committed code, which only the ship stage" "FAKE_MODE=codecommit"
     expect_flow "stop between sessions exits 3" 3 "stop requested" "FAKE_MODE=stopme"
+    expect_flow "red CI on the pull request starts a FIX session with its log" 0 "CI red; FIX round 1/3" "FAKE_CI=red-then-green"
+    expect_flow "CI that stays red stops after 3 rounds" 1 "CI still red after 3 FIX rounds" "FAKE_CI=red-forever"
+    expect_flow "no required CI check on the pull request stops" 1 "no required CI check for [0-9a-f]* on the pull request" "FAKE_CI=missing"
+    expect_flow "pending CI is waited for, then passes" 0 "review: CI passed" "FAKE_CI=slow"
     expect_flow "DRY_RUN prints the plan session and changes nothing" 0 "DRY RUN stage plan" "DRY_RUN=1"
 }
 

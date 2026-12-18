@@ -11,7 +11,8 @@
 #   ship    no pull request for the branch yet             -> simplify, reviewer, commit, push, pull request
 #   review  pull request not reviewed by this runner yet   -> /code-review medium, fix, push, note in the PR
 # After each build, ship and review session the runner runs the green gate itself (npm run check, npm test -- --run).
-# When it is red, a FIX session gets the output; after 3 red rounds the run stops.
+# When it is red, a FIX session gets the output; after 3 red rounds the run stops. After ship and review it also waits
+# for the pull request's required CI check on GitHub (.github/workflows/ci.yml); a red check gets a FIX session too.
 #
 # Safety: every session runs in bash (SHELL=/bin/bash) and loads a read-only copy of main's runner-settings.json and
 # guard.mjs, made outside the worktree at the start of the run, so a session cannot change the guard it runs under.
@@ -36,6 +37,7 @@
 #   FAKE_CLAUDE=<cmd>  use a stub instead of claude (scripts/auto/selftest.sh)
 #   GATE_CMD=<cmd>     the green gate (default: npm run check && npm test -- --run)
 #   MAX_BUILD_SESSIONS (5), MAX_FIX_ROUNDS (3), MAX_NUDGES (2)
+#   CI_POLL_SECONDS (30), CI_START_SECONDS (300), CI_TIMEOUT_SECONDS (1500)   waiting for the required CI check
 #   MAX_BUDGET_USD=<n> cap each session's API spend (claude --max-budget-usd); unset means no cap
 
 set -euo pipefail
@@ -58,6 +60,9 @@ MAX_BUILD_SESSIONS="${MAX_BUILD_SESSIONS:-5}"
 MAX_FIX_ROUNDS="${MAX_FIX_ROUNDS:-3}"
 MAX_NUDGES="${MAX_NUDGES:-2}"
 PAUSE_POLL_SECONDS="${PAUSE_POLL_SECONDS:-30}"
+CI_POLL_SECONDS="${CI_POLL_SECONDS:-30}"
+CI_START_SECONDS="${CI_START_SECONDS:-300}"
+CI_TIMEOUT_SECONDS="${CI_TIMEOUT_SECONDS:-1500}"
 ALLOWED_PATHS_RE='^(src/|test/|migrations/|public/|docs/|wrangler\.jsonc$|worker-configuration\.d\.ts$|package(-lock)?\.json$|PROGRESS\.md$|AI_NOTES\.md$|README\.md$|vitest\.config\.mts$|tsconfig\.json$|eslint\.config\.mjs$)'
 ISSUE=""
 UNTIL=""
@@ -284,7 +289,7 @@ protected_state() {
 # Whether main is protected: pull request required, no force-push, no deletion, enforced for admins.
 main_protected() {
     [[ "$(gh api "repos/{owner}/{repo}/branches/main/protection" -q \
-        '[.enforce_admins.enabled, (.required_pull_request_reviews != null), (.allow_force_pushes.enabled | not), (.allow_deletions.enabled | not)] | all' \
+        '[.enforce_admins.enabled, (.required_pull_request_reviews != null), (.allow_force_pushes.enabled | not), (.allow_deletions.enabled | not), ((.required_status_checks.contexts // []) | index("check") != null)] | all' \
         2>/dev/null)" == true ]]
 }
 
@@ -319,7 +324,7 @@ preflight() {
     git fetch --quiet origin || die "git fetch origin failed"
     git cat-file -e origin/main:scripts/auto/guard.mjs 2>/dev/null \
         || die "origin/main has no scripts/auto/guard.mjs yet: merge the runner's pull request first"
-    main_protected || die "main is not protected (pull request required, no force-push, no deletion, enforced for admins); see CLAUDE.md 'Automated runs'"
+    main_protected || die "main is not protected (pull request required, required status check 'check', no force-push, no deletion, enforced for admins); see CLAUDE.md 'Automated runs'"
     [[ "$(git for-each-ref --format=x "refs/heads/feat/$ISSUE-*" | wc -l | tr -d ' ')" -le 1 ]] \
         || die "more than one branch feat/$ISSUE-*; delete the extra ones"
     MAIN_SHA="$(git rev-parse origin/main)"
@@ -449,8 +454,81 @@ gate_and_fix() {
         ((round <= MAX_FIX_ROUNDS)) || die "$stage: green gate still red after $MAX_FIX_ROUNDS FIX rounds (see $out)"
         log "$stage: gate red after $stage; FIX round $round/$MAX_FIX_ROUNDS"
         checkpoint "before FIX round $round"
-        new_session "fix-$stage" FIX STAGE="$stage" ROUND="$round" MAX="$MAX_FIX_ROUNDS" GATE_OUTPUT="$(tail -150 "$out")"
+        new_session "fix-$stage" FIX STAGE="$stage" ROUND="$round" MAX="$MAX_FIX_ROUNDS" \
+            SOURCE="The runner's green gate (\`npm run check && npm test -- --run\`) on this machine" \
+            GATE_OUTPUT="$(tail -150 "$out")"
         verify_stage "fix-$stage" "$(pre_head)" "${pushed:-nocode}"
+    done
+}
+
+# ci_state: the required checks of the pull request's head on GitHub, as pass, fail, pending, none (no check reported
+# yet, or GitHub does not show the local HEAD as the head yet, so an older commit's result never counts) or error.
+# gh exits 1 on failed and 8 on pending checks, so the exit code is ignored and only the printed state counts.
+ci_state() {
+    local state head
+    head="$(gh pr view "$(issue_branch)" --json headRefOid -q .headRefOid 2>/dev/null)" || { echo error; return; }
+    [[ "$head" == "$(git rev-parse HEAD)" ]] || { echo none; return; }
+    state="$(gh pr checks "$(issue_branch)" --required --json bucket --jq '[.[].bucket]
+        | if length == 0 then "none"
+          elif any(.[]; . == "fail" or . == "cancel") then "fail"
+          elif all(.[]; . == "pass" or . == "skipping") then "pass"
+          else "pending" end' 2>/dev/null)" || true
+    case "$state" in
+        pass | fail | pending | none) echo "$state" ;;
+        "") echo none ;;
+        *) echo error ;;
+    esac
+}
+
+# wait_for_ci: poll the required checks until they settle; sets CI_RESULT to pass, fail, none (no check for HEAD
+# appeared within CI_START_SECONDS) or timeout (no result within CI_TIMEOUT_SECONDS). A gh error counts as pending.
+# Runs in the runner's own shell, not a subshell, so pause and stop take effect between polls.
+wait_for_ci() {
+    local waited=0 seen=0 state
+    while true; do
+        state="$(ci_state)"
+        case "$state" in
+            pass | fail) CI_RESULT="$state"; return ;;
+            none) ((seen || waited < CI_START_SECONDS)) || { CI_RESULT=none; return; } ;;
+            *) seen=1 ;;
+        esac
+        ((waited < CI_TIMEOUT_SECONDS)) || { CI_RESULT=timeout; return; }
+        checkpoint "waiting for CI"
+        sleep "$CI_POLL_SECONDS"
+        waited=$((waited + CI_POLL_SECONDS))
+    done
+}
+
+# ci_failure_log: the failed steps' log of the first failed required check (its Actions run), last lines.
+ci_failure_log() {
+    local run
+    run="$(gh pr checks "$(issue_branch)" --required --json bucket,link \
+        --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .link][0] // ""' 2>/dev/null \
+        | grep -oE '/actions/runs/[0-9]+' | grep -oE '[0-9]+$' || true)"
+    [[ -n "$run" ]] || { echo "(no log found; see the checks on the pull request: gh pr checks $(issue_branch))"; return; }
+    gh run view "$run" --log-failed 2>&1 | tail -150
+}
+
+# ci_gate <stage>: wait for the pull request's required CI check; while it is red, a FIX session gets its log.
+ci_gate() {
+    local stage="$1" round=0
+    while true; do
+        log "$stage: waiting for the required CI check on the pull request"
+        wait_for_ci
+        case "$CI_RESULT" in
+            pass) log "$stage: CI passed"; return ;;
+            none) die "$stage: no required CI check for $(git rev-parse --short HEAD) on the pull request after ${CI_START_SECONDS}s (is .github/workflows/ci.yml on main, and 'check' a required status check of main?)" ;;
+            timeout) die "$stage: the required CI check is still running after ${CI_TIMEOUT_SECONDS}s" ;;
+        esac
+        round=$((round + 1))
+        ((round <= MAX_FIX_ROUNDS)) || die "$stage: CI still red after $MAX_FIX_ROUNDS FIX rounds (gh pr checks $(issue_branch))"
+        log "$stage: CI red; FIX round $round/$MAX_FIX_ROUNDS"
+        checkpoint "before CI FIX round $round"
+        new_session "fix-$stage" FIX STAGE="$stage" ROUND="$round" MAX="$MAX_FIX_ROUNDS" \
+            SOURCE="The pull request's required CI check on GitHub (.github/workflows/ci.yml)" \
+            GATE_OUTPUT="$(ci_failure_log)"
+        verify_stage "fix-$stage" "$(pre_head)" pushed
+        gate_and_fix "$stage" pushed
     done
 }
 
@@ -501,6 +579,7 @@ stage_ship() {
     nudge_until ship shipped "no pull request yet, or changes not committed and pushed"
     verify_stage ship "$(pre_head)" pushed
     gate_and_fix ship pushed
+    ci_gate ship
 }
 
 # Whether the review session said REVIEW DONE and left everything committed and pushed.
@@ -514,6 +593,7 @@ stage_review() {
     nudge_until review reviewed "no 'REVIEW DONE' line, or changes not committed and pushed"
     verify_stage review "$(pre_head)" pushed
     gate_and_fix review pushed
+    ci_gate review
     git rev-parse HEAD >"$(review_marker)"
 }
 
