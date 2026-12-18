@@ -8,9 +8,9 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-29",
 	"observability": {
-		"enabled": true
+		"enabled": true,
 	},
-	"upload_source_maps": true
+	"upload_source_maps": true,
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
@@ -33,7 +33,30 @@
 	 * Static Assets
 	 * https://developers.cloudflare.com/workers/static-assets/binding/
 	 */
-	// "assets": {  "directory": "./public/",  "binding": "ASSETS" }
+	"assets": {
+		"directory": "./public/",
+		"run_worker_first": ["/api/*"],
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "my-stash",
+			"database_id": "596503a5-2c20-4867-a2e3-7afa6a5982ee",
+			"migrations_dir": "migrations",
+		},
+	],
+	"ratelimits": [
+		{
+			"name": "SAVE_LIMITER",
+			"namespace_id": "1001",
+			"simple": { "limit": 20, "period": 60 },
+		},
+	],
+	"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
+	"queues": {
+		"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links" }],
+		"consumers": [{ "queue": "stash-links", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3 }],
+	},
 	/**
 	 * Service Bindings (communicate between multiple Workers)
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings

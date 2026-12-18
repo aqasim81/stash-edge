@@ -165,3 +165,9 @@ dist
 .env*
 !.env.example
 .wrangler/
+
+# macOS
+.DS_Store
+
+# Claude Code local state (commit gate)
+.claude/state/

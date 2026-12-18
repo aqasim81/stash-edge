@@ -1,0 +1,96 @@
+# Stash
+
+A personal read-it-later app built entirely on Cloudflare's Developer Platform. Paste a link and Stash saves it at once,
+then in the background opens the page in a real browser, stores a screenshot, writes a short AI summary and makes it
+searchable by meaning. Open tabs update live, and you can ask questions about everything you have saved.
+
+**Live:** (URL after first deploy) · **Spec:** [PRD.md](PRD.md) · **Status and decisions:** [PROGRESS.md](PROGRESS.md)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser] -->|POST /api/links| W[Worker]
+    W --> T{Turnstile + Rate Limiting}
+    T --> D1[(D1: links)]
+    T --> Q[[Queue]]
+    Q -.->|after 3 failures| DLQ[[Dead letter queue]]
+    Q -->|createBatch| WF[Workflow: ProcessLink]
+    WF -->|/screenshot, /markdown| BR[Browser Run]
+    BR --> R2[(R2: screenshots + pages)]
+    WF --> AI[Workers AI via AI Gateway]
+    AI -->|upsert| V[(Vectorize)]
+    WF --> D1
+    WF -->|RPC notify| AG[StashAgent: Durable Object per owner]
+    AG -->|Hibernatable WebSocket: live status + chat| U
+    MCP[MCP client e.g. Claude] -->|/mcp| AG
+    U -->|GET /api/search| W
+    W --> KV[(KV cache)] --> V
+    W -.->|ctx.waitUntil| AE[(Analytics Engine)]
+    CR[Cron Trigger] --> DG[Daily digest email]
+```
+
+The request path answers in under a second: validate, write to D1, put a message on the queue, return.
+Everything slow happens in a Workflow, where each step calls one service, is safe to repeat and is retried on its own.
+The design follows Cloudflare's RAG reference architecture and its Rules of Workflows and Rules of Durable Objects;
+see [docs/ARCHITECTURE_NOTES.md](docs/ARCHITECTURE_NOTES.md).
+
+## Cloudflare services
+
+| Service                      | Job in Stash                                           |
+| ---------------------------- | ------------------------------------------------------ |
+| Workers                      | API and the `fetch`, `queue` and `scheduled` handlers  |
+| Static Assets                | serves the page                                        |
+| D1                           | links: URL, status, title, summary, error              |
+| Turnstile                    | bot check on Save                                      |
+| Rate Limiting                | 20 saves a minute per IP                               |
+| Queues                       | hands new links to the background; dead letter queue   |
+| Workflows                    | processing steps with per-step retries                 |
+| Browser Run                  | `/screenshot` and `/markdown` quick actions            |
+| R2                           | stores screenshots                                     |
+| Workers AI                   | summaries and embeddings                               |
+| AI Gateway                   | logs, caching, rate limit, fallback, Guardrails        |
+| Vectorize                    | search by meaning                                      |
+| KV                           | caches repeated searches                               |
+| Agents SDK / Durable Objects | per-owner agent: live updates, chat, remote MCP server |
+| Analytics Engine             | per-link processing metrics                            |
+| Cron Triggers + Email        | daily digest                                           |
+| Workers Builds               | CI/CD and preview URLs                                 |
+| WAF + Access                 | edge rules, and only the owner can open the app        |
+| Workers Observability        | Logs, Traces and Issues                                |
+
+Status of each one: see [PROGRESS.md](PROGRESS.md).
+
+## Design choices
+
+The short version; the full log is in [PROGRESS.md](PROGRESS.md#decisions-log).
+
+- **Queue in front of the Workflow:** Save stays fast and spikes are absorbed; the Workflow adds per-step retries and saved progress.
+- **Workflow id = link id:** queues deliver at least once, so a repeated delivery cannot start a second run.
+- **D1 as source of truth, KV only as cache:** links are relational and need SQL; search results are cheap to cache.
+- **4xx from a site is not retried:** a 403 or 404 will not fix itself.
+- **One Durable Object per owner, not a global one:** Cloudflare's rule is to model objects around the unit of coordination.
+- **Built the RAG pipeline instead of using AI Search:** full control over each step for learning; for a customer I would evaluate AI Search first.
+
+## Run it locally
+
+```bash
+npm install
+cp .dev.vars.example .dev.vars          # Turnstile test secret
+npx wrangler d1 migrations apply my-stash --local
+npm run dev
+```
+
+| Command             | Purpose                |
+| ------------------- | ---------------------- |
+| `npm run dev`       | local dev server       |
+| `npm test -- --run` | tests                  |
+| `npm run check`     | types, lint and format |
+| `npm run eval`      | AI summary evaluation  |
+
+## How it was built
+
+Built with Claude Code under a written harness: [CLAUDE.md](CLAUDE.md) sets the rules (one milestone at a time,
+current Cloudflare docs through the docs MCP server, tests with every change), hooks block remote changes and run the
+quality gate, and a reviewer subagent checks each diff before commit. Where the AI got things wrong and how that was
+caught is logged in [AI_NOTES.md](AI_NOTES.md).

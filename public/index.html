@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Stash</title>
+		<style>
+			body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+			form { display: flex; flex-wrap: wrap; gap: 8px; }
+			input { flex: 1; padding: 8px; }
+			li { margin: 12px 0; }
+			.muted { color: #666; font-size: 14px; }
+		</style>
+		<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+	</head>
+	<body>
+		<h1>Stash</h1>
+		<form id="save">
+			<input id="url" type="url" placeholder="https://..." required />
+			<button>Save</button>
+			<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div>
+		</form>
+		<p id="status" class="muted"></p>
+		<ul id="links"></ul>
+
+		<script>
+			/** Shortcut for document.getElementById. */
+			const $ = (id) => document.getElementById(id);
+
+			/** Loads the saved links and shows them as a list. */
+			async function loadLinks() {
+				const { links } = await (await fetch('/api/links')).json();
+				$('links').replaceChildren(
+					...links.map((l) => {
+						const li = document.createElement('li');
+						li.textContent = `${l.title ?? l.url} (${l.status})`
+						return li;
+					}),
+				);
+			}
+
+			// Save form: sends the URL to the API, then reloads the list.
+			$('save').addEventListener('submit', async (event) => {
+				event.preventDefault();
+				const res = await fetch('/api/links', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ url: $('url').value, token: turnstile.getResponse() }),
+				});
+				const body = await res.json();
+				$('status').textContent = res.ok ? 'Saved.' : `Error: ${body.error}`;
+				turnstile.reset();
+				await loadLinks();
+			});
+
+			loadLinks();
+		</script>
+	</body>
+</html>

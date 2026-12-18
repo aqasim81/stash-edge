@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local development. This is Cloudflare's Turnstile test secret (always passes).
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA

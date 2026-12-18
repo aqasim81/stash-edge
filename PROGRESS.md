@@ -1,0 +1,94 @@
+# Stash: progress
+
+The spec is `PRD.md`. Work items and their status live in GitHub Issues (texts also in `.github/issues/`),
+grouped into the phase milestones below. This file holds the plan, the decisions log, the demo script and
+the commands Ahmad runs himself.
+
+**GitHub setup (once):** create the repo, push `main`, then run `scripts/github-setup.sh`.
+
+**Per issue:** `/plan-issue <n>`, then `/build-issue <n>`, then `/ship-issue <n>`, each in a new session (see CLAUDE.md).
+
+## Goal
+
+A deployed portfolio project that shows Cloudflare's Developer Platform end to end: as many services as possible,
+each with a real job, following Cloudflare's reference architectures and best practices, and easy to explain.
+
+## Milestones
+
+| #     | Milestone                                                             | Status   | Phase                |
+| ----- | --------------------------------------------------------------------- | -------- | -------------------- |
+| 1-6   | Setup, Worker, D1, Turnstile, Rate Limiting, Queues, Workflows        | done     |                      |
+| 6b    | Safety net: tests for 1 to 6, first commit, first deploy              | NEXT     | 1 Foundation         |
+| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs   | to do    | 1 Foundation         |
+| 13    | Delivery: GitHub repo, Workers Builds, previews, staging + production | to do    | 1 Foundation         |
+| 7     | Browser Run + R2                                                      | to do    | 2 Content + AI       |
+| 8     | Workers AI + AI Gateway                                               | to do    | 2 Content + AI       |
+| 9     | Vectorize + KV                                                        | to do    | 3 Search + quality   |
+| 16    | Summary evaluation (`npm run eval`)                                   | to do    | 3 Search + quality   |
+| 10+14 | StashAgent per owner: live feed, chat with RAG + Guardrails           | to do    | 4 Agent + operations |
+| 14b   | Remote MCP server `/mcp`                                              | to do    | 4 Agent + operations |
+| 15    | Analytics Engine metrics + `/api/stats`                               | to do    | 4 Agent + operations |
+| 12    | Deploy + Access                                                       | to do    | 4 Agent + operations |
+| 17    | WAF rules on a custom hostname                                        | to do    | 5 Edge hardening     |
+| 18    | Load testing with k6                                                  | to do    | 5 Edge hardening     |
+| 11    | Cron Triggers + Email                                                 | optional | later                |
+
+After each phase: deploy, update the README and the demo script, and check that the walkthrough still takes about 3 minutes.
+
+**Build 10 and 14 together:** make the live feed a StashAgent from the start instead of a plain Durable Object, then add chat to it.
+
+**If time runs short, cut in this order:** 11, 18, 17, Access in 12, 14b, the chat part of 14, 15. Keep 6b, 13, 7, 8, 9 and 16:
+they carry the delivery, AI, search and quality story.
+
+**Before 17 (open question, decide during development):** which domain on Cloudflare to use for a hostname like
+`stash.<domain>`. When milestone 17 is NEXT, ask me before planning it. If there is still no domain, write
+`docs/waf-rules.md` and skip applying the rules.
+
+## Commands for Ahmad
+
+Remote commands Claude must not run. Claude adds them here; I run them.
+
+| Milestone | Command | Done |
+| --------- | ------- | ---- |
+
+### 6c. Platform fixes (right after 6b)
+
+- Queue consumer: `createBatch()` for the batch; remove the create + get workaround; keep the test for repeated delivery.
+- Add the dead letter queue `stash-links-dlq` to the consumer config (queue creation command goes to Commands for Ahmad).
+- `wrangler.jsonc`: Workers Logs, Traces (sampled, for example 10%) and Issues on.
+- A small `log()` helper for structured JSON logs; use it in the handlers and the Workflow; never log secrets or `env`.
+
+### 6b. Safety net (do this first)
+
+- Tests: URL normalising; save returns 201 for new and 200 for an existing URL; 400 bad_url; 403 when Turnstile fails;
+  429 when the limiter says no; the queue consumer starts a Workflow and treats a repeated delivery as harmless.
+- Commit everything that is in the working tree today (check `git status` first; nothing from `.dev.vars`).
+- Create the remote D1, queue and Workflow, apply migrations remotely, set the Turnstile secret, deploy.
+  Note the live URL here: (to fill in)
+
+## Decisions log
+
+Write one line per decision: what, why, what the alternative was. These are the answers to "why did you choose X?".
+
+- Queue in front of the Workflow: Save must answer in under a second and must survive spikes; the queue absorbs bursts
+  and retries delivery, the Workflow gives per-step retries and saved progress.
+- Workflow id = link id: a repeated queue delivery cannot start a second run for the same link (at-least-once delivery made harmless).
+- D1 as the source of truth for links (relational, one table, SQL for listing and the digest); KV only as a cache.
+- 4xx from a site is a NonRetryableError: retrying a 403 or 404 only wastes time and money.
+- createBatch in the queue consumer instead of create + get: it skips existing ids, so duplicates are harmless with fewer calls (Rules of Workflows).
+- Dead letter queue after 3 failed deliveries: failed messages are kept for inspection and replay instead of being dropped.
+- One service per Workflow step, fixed R2 keys and Vectorize upsert: every step is safe to repeat; screenshots and page text
+  go to R2 and steps return only keys, because step results are limited to 1 MiB.
+- Browser Run quick actions (/screenshot, /markdown) instead of a full Puppeteer session: less code, and Markdown is better input for summaries and embeddings.
+- One Durable Object (StashAgent) per owner, hibernatable WebSockets, RPC notify: Rules of Durable Objects; no global singleton.
+- AI Gateway for every AI call: caching, rate limit as a spend cap, fallback model, Guardrails on the chat.
+- Built the RAG pipeline (Vectorize + D1) instead of AI Search: control over each step; AI Search is the managed option to weigh for a customer.
+- Staging and production environments: previews never touch production data; bindings declared per environment.
+
+## Demo script (fill in as milestones land)
+
+1. Save a link: show the instant 201 and the status moving queued, processing, done.
+2. Show the summary and screenshot.
+3. Search in plain words.
+4. Open AI Gateway: logs and cost of the AI calls.
+5. Show the architecture diagram in PRD section 8 and walk one request through it.
