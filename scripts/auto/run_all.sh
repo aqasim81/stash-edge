@@ -143,22 +143,24 @@ strip_section() {
     awk -v h="## $1" '{ line = $0; sub(/\r$/, "", line); sub(/[ \t]+$/, "", line) } line == h { skip = 1; next } skip && /^## / { skip = 0 } !skip' <<<"$2"
 }
 
-# Before auto-merge: the pull request body must close the issue, and it lists the run's Cloudflare changes.
+# Before auto-merge: the runner writes its own block at the top of the pull request body (Closes #n, check setup
+# changed, Cloudflare changes), above the text the session wrote. Text below cannot hide what comes before it (an
+# unclosed <!-- or code fence only affects what follows), and the block is rebuilt from the runner's own data on
+# every run: an earlier runner block and any section with the runner's headings are removed from the session text.
 prepare_pr() {
-    local n="$1" branch="$2" body changes gate
+    local n="$1" branch="$2" body changes gate block
     body="$(gh pr view "$branch" --json body -q .body)" || die "#$n: no pull request for $branch"
-    if ! grep -qiE "(close[sd]?|fix(e[sd])?|resolve[sd]?) #$n([^0-9]|$)" <<<"$body"; then
-        body="Closes #$n
-
-$body"
-    fi
+    body="$(awk 'lead && (/^[ \t\r]*$/ || (/^---[ \t\r]*$/ && !rule++)) { next } { lead = 0 }
+        done { print; next } /^<!-- runner:end -->$/ { done = 1; lead = 1; next } { held = held $0 "\n" }
+        END { if (!done) printf "%s", held }' <<<"$body")"
+    body="$(strip_section 'Check and test setup changed' "$body")"
+    body="$(strip_section 'Cloudflare changes made by the run' "$body")"
     git fetch --quiet origin main || die "#$n: git fetch origin failed"
     gate="$(git diff --name-only origin/main...HEAD -- package.json eslint.config.mjs vitest.config.mts tsconfig.json \
         test/tsconfig.json .prettierrc .prettierignore | tr '\n' ' ')" || die "#$n: git diff against origin/main failed"
-    body="$(strip_section 'Check and test setup changed' "$body")"
-    body="$(strip_section 'Cloudflare changes made by the run' "$body")"
+    block="Closes #$n"
     if [[ -n "$gate" ]]; then
-        body="$body
+        block="$block
 
 ## Check and test setup changed
 
@@ -166,7 +168,7 @@ This run changed files that decide what CI checks: \`$gate\`. Review them; the p
     fi
     changes="$(cloudflare_changes "$n")"
     if [[ -n "$changes" ]]; then
-        body="$body
+        block="$block
 
 ## Cloudflare changes made by the run
 
@@ -174,6 +176,13 @@ From the guard's audit log (\`$AUDIT_LOG\`):
 
 $changes"
     fi
+    body="$block
+
+<!-- runner:end -->
+
+---
+
+$body"
     gh pr edit "$branch" --body "$body" >/dev/null || die "#$n: could not update the pull request body"
 }
 

@@ -155,6 +155,12 @@ test_queue() {
     else
         bad "queue did not add 'Closes #<n>' to the pull request bodies: $(cat "$QSTATE/pr-edits" 2>/dev/null)"
     fi
+    if awk '/Closes #1/ { c = NR } /What changed: x/ && c && !w { w = NR } END { exit !(c && w > c) }' "$QSTATE/pr-edits" \
+        && grep -q '<!-- runner:end -->' "$QSTATE/pr-edits"; then
+        ok "queue writes its own block above the session's pull request text"
+    else
+        bad "queue's block is not above the session's text: $(head -12 "$QSTATE/pr-edits")"
+    fi
     expect_queue "a stopped issue stops the queue" 1 "#2 stopped (exit 1)" "1 2" "FAKE_QUEUE=blocked"
     expect_queue "MAX_ISSUES=1 runs one issue" 0 "MAX_ISSUES reached" "1" "MAX_ISSUES=1"
     expect_queue "a pull request that is never merged stops" 1 "#1: not merged after 2s" "1" "FAKE_MERGE=never"
