@@ -171,3 +171,6 @@ dist
 
 # Claude Code local state (commit gate)
 .claude/state/
+
+# Issue runner (scripts/auto): logs, lock and state
+.auto/

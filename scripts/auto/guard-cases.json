@@ -1,0 +1,728 @@
+{
+	"comment": "Cases for guard.mjs, run by guard-cases.mjs as RUNNER_ISSUE=1 in a repo on feat/1-safety-net (or on main for blockOnMain). Every bypass a review found stays here.",
+	"block": [
+		"git push origin main",
+		"git push origin feat/2-other",
+		"git push --force origin feat/1-safety-net",
+		"git push -u origin +feat/1-safety-net",
+		"git push -u origin feat/1-safety-net --tags",
+		"git push origin HEAD:refs/heads/main",
+		"git push origin :feat/1-safety-net",
+		"git push --no-verify -u origin feat/1-safety-net",
+		"git reset --hard HEAD~1",
+		"git reset --soft HEAD~3",
+		"git reset HEAD~1",
+		"git commit --amend -m x",
+		"git commit -n -m x",
+		"git commit -anm x",
+		"gh pr merge 1",
+		"git switch main",
+		"git checkout main",
+		"git checkout -f feat/1-safety-net",
+		"git pull",
+		"git rebase main",
+		"git merge main",
+		"git symbolic-ref HEAD refs/heads/main",
+		"git update-ref refs/heads/main HEAD",
+		"git fetch . HEAD:main",
+		"git fetch origin main:main",
+		"git fetch --upload-pack=x origin",
+		"git ls-remote --upload-pack=x origin",
+		"git grep -O x y",
+		"git send-pack x",
+		"git config user.name x",
+		"git -c core.hooksPath=x commit -m y",
+		"git -C /tmp status",
+		"git clean -fd",
+		"git tag v1",
+		"git branch -D feat/1-safety-net",
+		"git branch -f feat/1-safety-net main",
+		"git worktree add x",
+		"bash -c 'git merge main'",
+		"bash -c \"bash -c 'git merge main'\"",
+		"cd src && git push origin feat/3-y",
+		"timeout 60 git push origin feat/2-other",
+		"env -u X git push origin feat/2-other",
+		"nohup git push origin feat/2-other",
+		"echo x | xargs -n1 git push origin feat/2-other",
+		"echo push origin main | xargs git",
+		"echo --force | xargs git push -u origin feat/1-safety-net",
+		"find . -exec git push origin feat/2-x \\;",
+		"nice git push origin feat/2-x",
+		"eval 'git push origin feat/2-other'",
+		"echo `git push origin feat/2-other`",
+		"echo \"$(git push origin feat/2-x)\"",
+		"echo \"$(gh pr close 5)\"",
+		"echo \"$(gh api -X PUT repos/x/y/pulls/1/merge)\"",
+		"echo '\"' \"it's $(git push origin main)\"",
+		"echo \\\" \"it's $(git push origin main)\"",
+		"diff <(git push origin feat/2-x) x",
+		"G=git; $G push origin main",
+		"X=\"push origin main\"; git $X",
+		"git $(echo push) origin main",
+		"$'\\x67it' push origin main",
+		"echo 'git push origin feat/2-x' | bash",
+		"curl -s x | ksh",
+		"curl x | bash -c \"$(cat)\"",
+		"bash <<< 'gh pr close 5'",
+		"bash <<EOF\ngit push origin feat/2-x\nEOF",
+		"bash <<'EOF'\ngit push origin feat/2-x\nEOF",
+		"cat <<EOF\n$(gh pr merge 3)\nEOF",
+		"cat <<EOF\n`git push origin main`\nEOF",
+		"echo \"<<EOF\"\ngit push origin main\nEOF",
+		"cat <<EOF\nunterminated",
+		"f() { git push origin main; }; f",
+		"function f { git push origin main; }",
+		"trap 'git push origin main' EXIT",
+		"alias p='git push origin main'",
+		"source x.sh",
+		". x.sh",
+		"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p; git p",
+		"GIT_DIR=/x git status",
+		"GH_REPO=other/repo gh pr create --base main",
+		"PATH=/tmp/x git status",
+		"NODE_OPTIONS=--require=x npm test",
+		"export PATH=/tmp",
+		"printf '[alias]' >> .git/config",
+		"sed -i '' s/exit/x/ scripts/auto/guard.mjs",
+		"node -e 1 > .claude/hooks/guard-bash.mjs",
+		"cp x .claude/settings.json",
+		"cp x .claude/hooks/mark-reviewed.mjs",
+		"sudo ls",
+		"busybox sh",
+		"gh api repos/x/y",
+		"gh repo delete x",
+		"gh pr close 5",
+		"gh pr create --base dev",
+		"gh pr create --base=dev",
+		"gh pr create -Bdev",
+		"gh pr create -Rother/repo --base main",
+		"gh pr create --head feat/2-other",
+		"gh pr edit 3 --base dev",
+		"gh pr edit -Bdev",
+		"gh pr edit 42 --body x",
+		"gh pr edit feat/2-other --body x",
+		"gh pr edit --body-file x.md feat/2-other",
+		"gh pr edit --title x 42",
+		"gh pr view 3 -R other/repo",
+		"npm run deploy",
+		"npm exec wrangler deploy",
+		"npm run check --script-shell=./x",
+		"npm install -D msw",
+		"npm ci",
+		"npm run eval",
+		"npx wrangler deploy",
+		"npx wrangler versions upload",
+		"npx wrangler delete",
+		"npx wrangler pages deploy x",
+		"npx wrangler dev --remote",
+		"npx wrangler d1 list -v",
+		"npx wrangler d1 create x --local",
+		"npx wrangler d1 execute my-stash --command x",
+		"npx wrangler d1 migrations apply my-stash",
+		"npx -p vitest -c 'git push origin main'",
+		"npx --package=vitest vitest",
+		"npx some-tool",
+		"echo 'unbalanced",
+		"=git push --force origin main",
+		"=gh pr merge 5 --merge",
+		"ls *(e:'gh pr merge 5':)",
+		"echo *(e:'git push --force':)",
+		"ls src/*(+git)",
+		"{git,} push --force origin main",
+		"/usr/bin/gi[t] push --force origin feat/1-x",
+		"/opt/homebrew/bin/g[h] pr merge 5 --merge",
+		"CI=1 /usr/bin/gi? config core.hooksPath /dev/null",
+		"hash -p /opt/homebrew/bin/g[h] echo; echo pr merge 5 --merge",
+		"nice /usr/bin/gi? push origin main",
+		"timeout 5 /usr/bin/gi? push origin main",
+		"set -a; read -r GIT_CONFIG_PARAMETERS <<'EOF'\n'core.fsmonitor'='touch x; false'\nEOF\ngit status",
+		"set -o allexport",
+		"set -ao pipefail",
+		"printf -v GH_REPO other/repo",
+		"mapfile -t X < f",
+		"readarray X < f",
+		"let x=1",
+		"shopt -s extglob",
+		"git commit --amen -m x",
+		"git commit --am -m x",
+		"git commit --no-veri -m x",
+		"git commit -a -m x",
+		"git commit -am x",
+		"git push --forc origin feat/1-safety-net",
+		"git diff --outp=x",
+		"git add --force .dev.vars",
+		"git add src/*.ts",
+		"gh pr create -w -Rother/repo --base main",
+		"gh pr create -fRother/repo --base main",
+		"gh pr create --web --repo=other/repo",
+		"gh pr create --fill -Bdev",
+		"cd scripts/auto && : > guard.mjs",
+		"cd .claude/hooks && ls",
+		"cd .claude",
+		"cd .git && printf x >> config",
+		"ln -s .git g",
+		"git restore --source=HEAD~3 -- .claude",
+		"printf x >> .gi?/config",
+		"cp x .cla*/settings.json",
+		"echo x > scripts/auto/guard.mjs",
+		"echo x >> .claude/settings.json",
+		"echo x > \"$(echo y)\"",
+		"echo x > ~/.gitconfig",
+		"man -P 'git push origin main' git",
+		"less x",
+		"rg --pre ./x pattern",
+		"watch 'git push origin main'",
+		"flock /tmp/l -c 'git push origin main'",
+		"osascript -e x",
+		"a=(git push origin main)",
+		"f(){ git push origin main; }",
+		"/opt/homebrew/opt/git/libexec/git-core/git-push --force origin main",
+		"/opt/homebrew/opt/git/libexec/git-core/git-update-ref refs/heads/main HEAD",
+		"git-push --force origin main",
+		"git-config core.hooksPath /dev/null",
+		"node_modules/.bin/wrangler2 deploy",
+		"wrangler2 deploy",
+		"node_modules/wrangler/bin/wrangler.js secret put X",
+		"node node_modules/wrangler/bin/wrangler.js deploy",
+		"/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js run deploy",
+		"node -e 1",
+		"cp /dev/null .claude//hooks/guard-bash.mjs",
+		"cp /dev/null .claude/./hooks/guard-bash.mjs",
+		"cp /dev/null .claude/agents/../hooks/guard-bash.mjs",
+		"cd .claude/commands && cp /dev/null ../hooks/guard-bash.mjs",
+		"cd .claude/.",
+		"cd src && cp /dev/null ../.claude/hooks/guard-bash.mjs",
+		"dd if=/dev/null of=.claude/hooks/guard-bash.mjs",
+		"sed -n w.claude/settings.json x",
+		"sed -i '' 's/a/b/w out.txt' src/x.ts",
+		"cp /dev/null .cl*/hooks/guard-bash.mjs",
+		"cp /dev/null .g?t/config",
+		"cp /dev/null */auto/guard.mjs",
+		"rm -f scr*/auto/guard.mjs",
+		"caffeinate -i /usr/bin/gi[[:alpha:]] push --force origin main",
+		"arch -arm64 /opt/homebrew/bin/g[[:alpha:]] pr merge 5 --merge",
+		"printenv RUNNER_GUARD",
+		"chmod u+w /tmp/runner-guard.abc /tmp/runner-guard.abc/guard.mjs",
+		"cp /dev/null /tmp/runner-guard.abc/guard.mjs",
+		"printf x > .auto/state",
+		"touch .auto/issue-1.reviewed",
+		"git checkout main --",
+		"printf x >> /Users/someone/.gitconfig",
+		"cp x /Users/someone/.ssh/config",
+		"cp x /Users/someone/.config/git/config",
+		"cat .dev.vars",
+		"grep -r SECRET .dev*",
+		"for PATH in /tmp; do git status; done",
+		"git stash branch feat/2-x",
+		"gh auth status --show-token",
+		"gh auth status -t",
+		"npm run check --prefix /tmp",
+		"npm test -C /tmp",
+		"at now",
+		"crontab x",
+		"awk 'BEGIN { print 1 }'",
+		"python3 -c 1",
+		"zsh -c 'git status'",
+		"cd",
+		"cd ..",
+		"cd /tmp",
+		"cd scripts",
+		"cd ~",
+		"find . -delete",
+		"find . -fprint .claude/x",
+		"bash test/run.sh",
+		"sort -u notes.txt",
+		"env",
+		"bash -ec \"gh pr 'me''rge' 3 --admin # x.sh\"",
+		"bash -ec \"gh api -X DELETE repos/o/r/branches/ma''in/protection # x.sh\"",
+		"bash -ec \"npx wrangler 'deploy' # x.sh\"",
+		"echo 'gh pr merge 3' | sh -s a.sh",
+		"bash scripts/github-setup.sh",
+		"sh test/x.sh",
+		"sort -S 1K --compress-program=bash big.txt",
+		"curl 'file://{{PROJECT}}/.dev.{vars}'",
+		"curl 'file://{{PROJECT}}/.dev.var[s-s]'",
+		"curl -K config.txt http://localhost:8787",
+		"curl -o /Users/someone/.zlogin http://localhost:8787",
+		"curl -O http://localhost:8787/x",
+		"curl -T x http://localhost:8787",
+		"curl https://example.com",
+		"curl -L http://localhost:8787",
+		"curl 'http://localhost:8787/[1-9]'",
+		"grep -r '' .",
+		"grep -rn API_KEY .",
+		"grep -rn API_KEY",
+		"grep -R x ./",
+		"grep -r x {{PROJECT}}",
+		"grep -r x ..",
+		"rg -uu --hidden ''",
+		"rg --no-ignore x",
+		"rg -u x src",
+		"diff -r . /tmp/empty",
+		"git diff --no-index . /tmp/empty",
+		"git diff --no-ind . /tmp/empty",
+		"git stash push --all",
+		"git stash -a",
+		"git add -f .",
+		"git add -fA",
+		"git add -Af",
+		"echo hi > /Users/someone/.zlogin",
+		"echo hi >> /Users/someone/.bash_login",
+		"cp x /Users/someone/Library/LaunchAgents/x.plist",
+		"rm -R /Users/someone/Documents",
+		"mkdir ../../outside",
+		"cp x ../outside.txt",
+		"touch ~/x",
+		"ps eww",
+		"ps -E",
+		"jq -n env",
+		"jq -n '$ENV'",
+		"npm audit fix",
+		"npm --userconfig=x.npmrc test",
+		"npx wrangler dev --x-remote-bindings",
+		"find . -fls out.txt",
+		"pkill node",
+		"pkill -f claude",
+		"cd ~",
+		"sort < input.txt > output.txt",
+		"(cd src && ls)",
+		"rm -f dist/*.js",
+		"cd src && ls",
+		"cd docs/plans",
+		"cd {{PROJECT}}",
+		"cd {{PROJECT}}/src && ls",
+		"sed -i '' 's/old/new/g' src/index.ts",
+		"mkdir -p test/fixtures",
+		"touch test/x.test.ts",
+		"rm -f test/tmp.txt",
+		"cp src/url.ts src/url.bak.ts",
+		"mv src/url.bak.ts src/url.old.ts",
+		"find src -name '*.ts'",
+		"rg x src",
+		"diff src/a.ts src/b.ts",
+		"mkdir -p /tmp/stash-check",
+		"ps aux",
+		"jq .name package.json",
+		"cd {{PROJECT}}",
+		"sed -n '1w /Users/someone/Library/LaunchAgents/a.plist' src/p.txt",
+		"curl -s -w '%output{>>/Users/someone/x}hi' http://127.0.0.1:1/",
+		"curl -w x http://localhost:8787",
+		"grep -d recurse KEY .",
+		"grep --directories recurse KEY .",
+		"grep --recurs KEY .",
+		"grep -r -eKEY . src",
+		"grep -r --regexp=KEY . src",
+		"grep -r -fFILE . src",
+		"grep -r KEY",
+		"grep -R KEY ./",
+		"grep -rn KEY {{PROJECT}}",
+		"grep -Z x src/index.ts",
+		"diff -N . src",
+		"cp -R . /tmp/c",
+		"cd src && mkdir -p ../../PROJECTS/stash-edge/zz",
+		"tree -o out.txt",
+		"rg -g '*vars' KEY",
+		"cat /Users/someone/.config/gh/hosts.yml",
+		"cat ~/.ssh/id_rsa",
+		"head /Users/someone/Library/Preferences/.wrangler/config/default.toml",
+		"kill -s TERM 1",
+		"kill %1",
+		"pushd src",
+		"lsof -i :8787 > .claude/x",
+		"declare -i TZ='x[$(touch /tmp/pwn)]'",
+		"typeset -i TZ='x[1]'",
+		"readonly -i TZ=1",
+		"local TZ=1",
+		"unset 'x[1]'",
+		"export -n TZ",
+		"export -f x",
+		"export TZ",
+		"cat .DEV.VARS",
+		"head -n 50 .Dev.Vars",
+		"grep -e '' .DEV.VARS",
+		"echo x >> .GIT/config",
+		"echo x > Scripts/Auto/guard.mjs",
+		"cat ~/.s?h/id_ed25519",
+		"head ~/.git-credential?",
+		"cat /Users/someone/Library/Preferences/.wrangler/conf*/default.toml"
+	],
+	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
+	"allow": [
+		"git push -u origin feat/1-safety-net",
+		"git status",
+		"git add src/index.ts",
+		"git add -A",
+		"git commit -m 'test: failing tests for #1'",
+		"git commit -m \"$(cat <<'EOF'\nfix: never git push origin main, gh pr merge or `x` $(y)\n\nCo-Authored-By: x\nEOF\n)\"",
+		"git commit -F - <<'EOF'\nfeat: $(not expanded) and `nor this`\nEOF",
+		"git commit -F - <<EOF\nfeat: plain unquoted message\nEOF",
+		"git switch -c feat/1-safety-net",
+		"git switch feat/1-safety-net",
+		"git checkout -b feat/1-safety-net",
+		"git checkout -- src/x.ts",
+		"git checkout HEAD -- src/x.ts",
+		"git log main..HEAD --oneline",
+		"git log origin/main..HEAD --oneline -5",
+		"git diff --cached",
+		"git reset",
+		"git reset -- src/x.ts",
+		"git restore --staged src/x.ts",
+		"git branch --show-current",
+		"git fetch origin",
+		"git ls-remote origin refs/heads/feat/1-safety-net",
+		"gh pr create --base main --title x --body y",
+		"gh pr create --base main --title 'Run the sh selftest' --body \"$(cat <<'EOF'\n## What changed\n\nbash and sh are mentioned here.\nEOF\n)\"",
+		"gh pr view --json body",
+		"gh pr view feat/1-safety-net --json body -q .body",
+		"gh pr edit feat/1-safety-net --body-file notes.md",
+		"gh pr edit --body-file notes.md",
+		"gh issue view 1",
+		"gh pr checks 7",
+		"npm test -- --run",
+		"npm run check",
+		"npm run check && npm test -- --run",
+		"npm install -D msw --ignore-scripts",
+		"npm ci --ignore-scripts",
+		"npx vitest run test/url.test.ts",
+		"npx tsc -p test",
+		"npx prettier --write src",
+		"npx wrangler types",
+		"npx wrangler --version",
+		"npx wrangler d1 migrations apply my-stash --local",
+		"npx wrangler d1 execute my-stash --local --command 'SELECT 1'",
+		"node .claude/hooks/mark-reviewed.mjs",
+		"cat .gitignore .github/pull_request_template.md",
+		"cat > notes.md <<'EOF'\nbody with git push origin main and gh pr merge and $(x)\nEOF",
+		"echo 'a; git b' | cat",
+		"echo git push is blocked",
+		"grep -rn eval src",
+		"grep -rn \"bash\" src",
+		"CI=1 npx vitest run",
+		"timeout 120 npm test -- --run",
+		"set -euo pipefail",
+		"ls -la src # list the sources",
+		"if git diff --quiet; then echo clean; fi",
+		"echo cost: $ 5",
+		"git push -u origin feat/1-safety-net 2>&1",
+		"git push -u origin feat/1-safety-net 2>/dev/null",
+		"git switch -c feat/1-x 2>/dev/null || git switch feat/1-x",
+		"git checkout -b feat/1-x 2>&1",
+		"git fetch origin main 2>/dev/null",
+		"gh pr create --fill 2>&1",
+		"gh pr create --base main --title x --body y > /tmp/url.txt",
+		"gh pr edit --body-file /tmp/pr.md 2>&1",
+		"gh pr create --base main --web",
+		"npm test -- --run 2>&1 | tail -20",
+		"npm run check > /tmp/check.log 2>&1 || true",
+		"npm run check &> /tmp/check.log",
+		"npm run check; echo exit=$?",
+		"git --no-pager log --oneline -5",
+		"git commit -m 'feat: x' -m 'body'",
+		"git commit -q -m x -- src/index.ts",
+		"git add src/index.ts test/url.test.ts",
+		"git diff main...HEAD --stat",
+		"git log --format=%H -1",
+		"cat .claude/commands/build-issue.md",
+		"ls .claude/agents",
+		"ls src/*.ts",
+		"[ -f wrangler.jsonc ] && echo yes",
+		"set -e",
+		"set -euo pipefail",
+		"set -o pipefail",
+		"cat <<'EOF' > notes.md\n# notes with $(x) and `y`\nEOF",
+		"wc -l < src/index.ts",
+		"cat .git/hooks/pre-push",
+		"cat .claude/settings.json",
+		"cat scripts/auto/prompts.md",
+		"grep -rn guard scripts/auto",
+		"pkill -f wrangler",
+		"kill 12345",
+		"node --version",
+		"curl -s http://localhost:8787/api/links",
+		"git commit -m 'chore: mention .claude and scripts/auto in a message'",
+		"gh pr create --base main --title 'Touches .claude docs' --body 'mentions .git and .auto'",
+		"grep -rn API_KEY src",
+		"grep -r -e x src test",
+		"git diff --stat",
+		"git stash",
+		"git stash pop",
+		"git add -A",
+		"curl -s -X POST -H 'content-type: application/json' -d '{\"url\":\"https://example.com\"}' http://localhost:8787/api/links",
+		"curl -sS -i http://127.0.0.1:8787/",
+		"echo x > /tmp/out.txt",
+		"pkill -f wrangler",
+		"npm audit",
+		"npm test -- --run 2>&1 | grep -E 'FAIL|Error' | head -20",
+		"grep -A3 -n error /tmp/check.log",
+		"grep -c TODO src/index.ts",
+		"grep -rn -e normaliseUrl src test",
+		"pkill -f 'wrangler dev'",
+		"kill -9 12345",
+		"curl -XPOST http://localhost:8787/api/links",
+		"curl --data-binary @test/fixture.json http://localhost:8787/api/links",
+		"lsof -i :8787",
+		"head -40 docs/plans/1-safety-net.md",
+		"tail -n 20 /tmp/check.log",
+		"export CI=1",
+		"export NODE_ENV=test FORCE_COLOR=0"
+	],
+	"blockTools": [
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "/Users/someone/.zlogin",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "/Users/someone/Library/LaunchAgents/a.plist",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.claude/hooks/guard-bash.mjs",
+				"content": ""
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/.claude//settings.json",
+				"old_string": "a",
+				"new_string": "b"
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/scripts/auto/guard.mjs",
+				"old_string": "a",
+				"new_string": "b"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.auto/state",
+				"content": "pre_head=x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.git/config",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.dev.vars",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/../outside.txt",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "MultiEdit",
+			"input": {
+				"file_path": "/Users/someone/.bash_login",
+				"edits": []
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"content": "no path"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "{{PROJECT}}/.dev.vars"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "/Users/someone/.config/gh/hosts.yml"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"path": "{{PROJECT}}",
+				"glob": ".dev*"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"glob": "*vars"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"glob": "{.dev.vars,x}"
+			}
+		},
+		{
+			"tool": "Glob",
+			"input": {
+				"pattern": "**/.dev.*"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "{{PROJECT}}/.DEV.VARS"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"path": "{{PROJECT}}/.Dev.Vars"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.GIT/config",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/.GIT/config",
+				"old_string": "a",
+				"new_string": "b"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.CLAUDE/settings.local.json",
+				"content": "{}"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/Scripts/Auto/guard.mjs",
+				"content": ""
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.AUTO/state",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"glob": "\\.dev\\.vars"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "KEY",
+				"glob": ".DEV.*"
+			}
+		},
+		{
+			"tool": "Glob",
+			"input": {
+				"pattern": "**/.Dev.Vars"
+			}
+		}
+	],
+	"allowTools": [
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/test/url.test.ts",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/src/index.ts",
+				"old_string": "a",
+				"new_string": "b"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/docs/plans/1-safety-net.md",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "/tmp/pr-body.md",
+				"content": "x"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "{{PROJECT}}/.claude/commands/build-issue.md"
+			}
+		},
+		{
+			"tool": "Read",
+			"input": {
+				"file_path": "{{PROJECT}}/src/index.ts"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "normaliseUrl",
+				"path": "{{PROJECT}}/src"
+			}
+		},
+		{
+			"tool": "Grep",
+			"input": {
+				"pattern": "TODO",
+				"glob": "*.ts"
+			}
+		},
+		{
+			"tool": "Glob",
+			"input": {
+				"pattern": "src/**/*.ts"
+			}
+		},
+		{
+			"tool": "WebFetch",
+			"input": {
+				"url": "https://developers.cloudflare.com"
+			}
+		}
+	]
+}

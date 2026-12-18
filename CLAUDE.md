@@ -21,15 +21,39 @@ needs the conversation of the one before it.
 | 3. Ship  | `/ship-issue <n>`  | 5 simplify → 6 code review (reviewer) → 7 commit, push, pull request                          | pull request that closes the issue; Ahmad tries preview, merges |
 
 - If a build is large, run `/build-issue <n>` again in a new session; it continues from the first unticked slice.
+- Or run all three stages unattended: `caffeinate -i scripts/auto/run_issue.sh <n>` (see "Automated runs").
 - `/next-issue` picks the next open issue whose dependencies are closed.
 - At session start a hook prints the branch, issue, plan file and the open slices. Trust it over your memory.
+
+## Automated runs
+
+`scripts/auto/run_issue.sh <n>` runs one issue from plan to pull request: a fresh `claude -p` session per stage,
+with the overrides in `scripts/auto/prompts.md`, a guard (`scripts/auto/guard.mjs`) on top of the project hooks, and a
+green gate after each session. When the gate is red, a FIX session gets the output. A run ends with a reviewed pull
+request; Ahmad does the manual steps, tries the preview and merges. Commands: `status`, `pause`, `resume`, `stop`;
+details in the script's header. Self-test: `scripts/auto/selftest.sh`.
+
+Prerequisite: branch protection on `main` (pull request required, no force-push, no deletion, enforced for admins).
+The runner refuses to start without it, because the guard is a seat belt, not a sandbox.
+
+In an automated run (and only there):
+
+- **Rule 3 exception:** the plan is approved without waiting when the plan-reviewer says PLAN OK. The status line
+  says `Status: approved (auto: plan-reviewer PLAN OK)`.
+- **Auto-decisions:** where a command says to ask Ahmad, take the recommended option and record it under
+  `## Auto-decisions` in the plan. The pull request lists them for Ahmad to review.
+- **BLOCKED:** a decision that cannot be undone, or that changes PRD.md or the issue's scope, stops the run. The
+  session ends its final message with `BLOCKED: <reason>`.
+- **Manual slices:** work that needs Ahmad (remote commands, deploy, live URL, checks by hand) is a slice written
+  `- [ ] n. (manual) ...`. The build skips it, and the pull request lists it with its commands.
 
 ## Rules
 
 1. One issue at a time, on its own branch `feat/<n>-<name>`. Do not start another issue or stage by yourself.
 2. Before using any Cloudflare product, use the `docs-researcher` subagent (Cloudflare docs MCP server). Do not rely on
    memory for APIs, binding formats or limits.
-3. No implementation before the plan file is marked `Status: approved` by Ahmad.
+3. No implementation before the plan file is marked `Status: approved` by Ahmad (in an automated run: by the
+   plan-reviewer's PLAN OK, see "Automated runs").
 4. Tests come first and are written by the `test-writer` subagent from the acceptance criteria.
 5. After changing bindings in `wrangler.jsonc`, run `npx wrangler types`.
 6. Code changes (`src/`, `migrations/`, `public/`, `wrangler.jsonc`) are committed only in the ship stage, after simplify

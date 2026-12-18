@@ -1,0 +1,42 @@
+{
+	"hooks": {
+		"PreToolUse": [
+			{
+				"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "test -n \"$RUNNER_GUARD_SHA\" && test \"$(shasum -a 256 \"$RUNNER_GUARD\" | cut -d' ' -f1)\" = \"$RUNNER_GUARD_SHA\" && node \"$RUNNER_GUARD\" || { echo 'Blocked: the runner guard copy is missing, changed or blocked this command. End with a line BLOCKED: <reason> if you cannot continue.' >&2; exit 2; }"
+					}
+				]
+			}
+		]
+	},
+	"permissions": {
+		"deny": [
+			"AskUserQuestion",
+			"ExitPlanMode",
+			"EnterPlanMode",
+			"ScheduleWakeup",
+			"CronCreate",
+			"Monitor",
+			"Bash(git push --force:*)",
+			"Bash(git push -f:*)",
+			"Bash(git push origin main:*)",
+			"Bash(git merge:*)",
+			"Bash(git rebase:*)",
+			"Bash(git pull:*)",
+			"Bash(git reset --hard:*)",
+			"Bash(git config:*)",
+			"Bash(gh pr merge:*)",
+			"Bash(gh repo:*)",
+			"Bash(sudo:*)",
+			"Read(./.dev.vars)",
+			"Edit(./.dev.vars)",
+			"Edit(./scripts/auto/**)",
+			"Edit(./.claude/**)",
+			"Edit(./.git/**)",
+			"Bash(npm run deploy:*)"
+		]
+	}
+}

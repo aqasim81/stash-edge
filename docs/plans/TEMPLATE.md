@@ -1,6 +1,6 @@
 # Plan: [<issue key>] <title> (#<issue number>)
 
-Status: draft <!-- draft → reviewed → approved (only Ahmad sets approved) -->
+Status: draft <!-- draft → reviewed → approved (only Ahmad sets approved; an automated run sets `approved (auto: plan-reviewer PLAN OK)`) -->
 Branch: feat/<n>-<name>
 Spec: PRD.md section ...
 
@@ -28,12 +28,18 @@ Key facts from the docs-researcher (binding format, limits, plan needs, best-pra
 
 - [ ] 1. ...
 - [ ] 2. ...
+- [ ] 3. (manual) Work only Ahmad can do (remote commands, deploy, live URL); the build stage skips it.
 
 ## Commands for Ahmad
 
 Remote commands to run before or after this issue (also copied to PROGRESS.md).
 
 ## Risks and open questions
+
+## Auto-decisions
+
+Decisions Claude took in an automated run instead of asking (what, why, the alternative). Ahmad reviews them in
+the pull request. A decision marked OPEN stopped the run.
 
 ## Review notes
 
