@@ -36,6 +36,7 @@ needs the conversation of the one before it.
    and review. A hook enforces this. Stage and commit in separate commands; never `git commit -a`.
 7. `npm run check` and `npm test -- --run` must pass before every commit.
 8. Do not create or change remote Cloudflare resources. Add the command to "Commands for Ahmad" in PROGRESS.md.
+   Use `wrangler`, not `cf`; do not use the Cloudflare API MCP server (`mcp.cloudflare.com`). The docs MCP server is fine.
 9. Code style as in `src/`: small functions, a short doc comment on each, bound SQL parameters only, page text shown with
    `textContent`, never as HTML. Never commit `.dev.vars` or any secret.
 10. Never merge, never push to `main`, never force-push. Ahmad merges after trying the preview URL.
