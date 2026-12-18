@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+#
+# Run every open issue of Stash in one go: pick the next issue whose dependencies are closed, run it from plan to a
+# reviewed pull request with green CI (scripts/auto/run_issue.sh), turn on GitHub auto-merge for that pull request,
+# wait until GitHub has merged it and closed the issue, update main, and go on with the next issue.
+#
+# Merging: GitHub merges, and only when the required check `check` is green (branch protection on main). This
+# script turns on auto-merge; sessions still cannot merge (CLAUDE.md rule 10, automated runs).
+# Deploys: every merge to main deploys through CI once DEPLOY_ENABLED is set (.github/workflows/ci.yml).
+#
+# Order: the main chain and side issues of CLAUDE.md, by issue key; the first open one whose dependencies are closed
+# runs next. Left out unless named in INCLUDE: 11 (optional), 12 (Access) and 17 (WAF on a domain), whose main work
+# needs Ahmad. Rerun after a stop: if HEAD is on feat/<n>-* of an open issue, that issue is finished first.
+# Stops: a run that exits non-zero (BLOCKED, a check it cannot fix, stop requested), a pull request that is not
+# merged within MERGE_TIMEOUT_SECONDS (for example a conflict), no ready issue left, or MAX_ISSUES reached.
+#
+# Usage (from anywhere in the repository):
+#   run_all.sh                 run the queue (under caffeinate: caffeinate -i scripts/auto/run_all.sh)
+#   run_all.sh status          the queue: done in this run, current issue, and what is ready next
+#   run_all.sh stop            stop after the current session, or before the next issue
+# Exit codes: 0 queue finished (nothing ready, or MAX_ISSUES reached), 1 stopped by a check, 3 stopped on request;
+# another code is run_issue.sh's own (for example 143 when it was killed).
+# Env:
+#   DRY_RUN=1                  print the queue order with each issue's state and open dependencies, change nothing
+#   INCLUDE="12 17 11"         keys to add at the end of the order
+#   MAX_ISSUES=<n>             run at most n issues
+#   MERGE_TIMEOUT_SECONDS (1800), MERGE_POLL_SECONDS (30)
+#   FAKE_RUN_ISSUE=<cmd>       use a stub instead of run_issue.sh (scripts/auto/selftest.sh)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+REPO_ROOT="$(cd "$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)" && pwd -P)"
+cd "$REPO_ROOT"
+
+AUTO_DIR=".auto"
+LOCK_DIR="$AUTO_DIR/queue.lock"
+QUEUE_FILE="$AUTO_DIR/queue"
+STOP_FILE="$AUTO_DIR/queue-stop"
+AUDIT_LOG="$AUTO_DIR/logs/cloudflare-calls.log"
+RUN_ISSUE="${FAKE_RUN_ISSUE:-$SCRIPT_DIR/run_issue.sh}"
+RESUME=""
+ORDER="6b 6c 13 7 8 9 10+14 14b 15 16 18 ${INCLUDE:-}"
+MAX_ISSUES="${MAX_ISSUES:-0}"
+MERGE_TIMEOUT_SECONDS="${MERGE_TIMEOUT_SECONDS:-1800}"
+MERGE_POLL_SECONDS="${MERGE_POLL_SECONDS:-30}"
+
+# Print a timestamped line.
+log() {
+    printf '[%s] queue: %s\n' "$(date '+%H:%M:%S')" "$*" >&2
+}
+
+# Show a macOS notification when one can be shown; never fails.
+notify() {
+    command -v osascript >/dev/null 2>&1 || return 0
+    osascript -e "display notification \"$1\" with title \"Stash queue\"" >/dev/null 2>&1 || true
+}
+
+# Stop the queue with a message and exit code (default 1).
+die() {
+    log "STOP: $1"
+    notify "stopped: $1"
+    exit "${2:-1}"
+}
+
+# Append one line to the queue's record of this run.
+record() {
+    mkdir -p "$AUTO_DIR"
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$QUEUE_FILE"
+}
+
+# Open issues as "<number> <title>" lines.
+open_issues() {
+    gh issue list --state open --limit 200 --json number,title -q '.[] | "\(.number) \(.title)"'
+}
+
+# issue_for <key> <open issue lines>: the open issue number whose title starts with [key], if any.
+issue_for() {
+    grep -F " [$1] " <<<"$2" | head -1 | cut -d' ' -f1 || true
+}
+
+# The next issue to run: the first key in ORDER with an open issue whose dependencies are all closed.
+next_issue() {
+    local open key n deps
+    open="$(open_issues)" || die "gh issue list failed"
+    for key in $ORDER; do
+        n="$(issue_for "$key" "$open")"
+        [[ -n "$n" ]] || continue
+        deps="$("$RUN_ISSUE" deps "$n")" || die "could not read the dependencies of #$n"
+        if [[ -z "$deps" ]]; then
+            echo "$n"
+            return
+        fi
+    done
+}
+
+# The local branch of an issue (feat/<n>-*), if there is one.
+issue_branch() {
+    git for-each-ref --format='%(refname:short)' "refs/heads/feat/$1-*" | head -1
+}
+
+# Update main from origin (fast-forward only), so the next issue starts from what GitHub has merged.
+sync_main() {
+    git switch --quiet main || die "could not switch to main"
+    git pull --quiet --ff-only origin main || die "git pull --ff-only on main failed"
+}
+
+# The Cloudflare changes (allowed execute calls other than GET) logged by the guard for an issue, as Markdown lines.
+cloudflare_changes() {
+    [[ -f "$AUDIT_LOG" ]] || return 0
+    node -e '
+const [file, issue] = process.argv.slice(1);
+for (const raw of require("fs").readFileSync(file, "utf8").split("\n")) {
+	if (!raw) continue;
+	let c;
+	try { c = JSON.parse(raw); } catch { continue; }
+	if (c.issue !== issue || c.tool !== "execute" || c.verdict !== "allowed") continue;
+	const code = String(c.input?.code ?? "");
+	const method = /method\s*:\s*["\x27](\w+)/.exec(code)?.[1] ?? "?";
+	if (method === "GET") continue;
+	const path = /path\s*:\s*[`"\x27]([^`"\x27]+)/.exec(code)?.[1] ?? "(path not literal)";
+	console.log(`- ${c.time} ${method} \`${path}\``);
+}' "$AUDIT_LOG" "$1"
+}
+
+# Before auto-merge: the pull request body must close the issue, and it lists the run's Cloudflare changes.
+prepare_pr() {
+    local n="$1" branch="$2" body changes gate
+    body="$(gh pr view "$branch" --json body -q .body)" || die "#$n: no pull request for $branch"
+    if ! grep -qiE "(close[sd]?|fix(e[sd])?|resolve[sd]?) #$n([^0-9]|$)" <<<"$body"; then
+        body="Closes #$n
+
+$body"
+    fi
+    gate="$(git diff --name-only origin/main...HEAD -- package.json eslint.config.mjs vitest.config.mts tsconfig.json \
+        test/tsconfig.json .prettierrc .prettierignore 2>/dev/null | tr '\n' ' ')"
+    if [[ -n "$gate" ]] && ! grep -q '^## Check and test setup changed' <<<"$body"; then
+        body="$body
+
+## Check and test setup changed
+
+This run changed files that decide what CI checks: \`$gate\`. Review them; the pull request was merged automatically."
+    fi
+    changes="$(cloudflare_changes "$n")"
+    if [[ -n "$changes" ]] && ! grep -q '^## Cloudflare changes made by the run' <<<"$body"; then
+        body="$body
+
+## Cloudflare changes made by the run
+
+From the guard's audit log (\`$AUDIT_LOG\`):
+
+$changes"
+    fi
+    gh pr edit "$branch" --body "$body" >/dev/null || die "#$n: could not update the pull request body"
+}
+
+# Turn on auto-merge and wait until GitHub has merged the pull request and closed the issue.
+merge_and_wait() {
+    local n="$1" branch="$2" waited=0 state
+    gh pr merge "$branch" --auto --squash >/dev/null || die "#$n: could not turn on auto-merge for $branch"
+    log "#$n: auto-merge on; waiting for GitHub to merge $branch"
+    while true; do
+        state="$(gh pr view "$branch" --json state,mergeStateStatus -q '"\(.state) \(.mergeStateStatus)"' 2>/dev/null || echo "UNKNOWN")"
+        case "$state" in
+            MERGED*) break ;;
+            CLOSED*) die "#$n: the pull request was closed without merging" ;;
+            *DIRTY) die "#$n: the pull request has conflicts with main; rebase $branch, then run the queue again" ;;
+        esac
+        ((waited < MERGE_TIMEOUT_SECONDS)) || die "#$n: not merged after ${MERGE_TIMEOUT_SECONDS}s (state: $state)"
+        [[ ! -f "$STOP_FILE" ]] || die "stop requested while waiting for the merge of #$n (auto-merge stays on)" 3
+        sleep "$MERGE_POLL_SECONDS"
+        waited=$((waited + MERGE_POLL_SECONDS))
+    done
+    waited=0
+    until [[ "$(gh issue view "$n" --json state -q .state 2>/dev/null)" == CLOSED ]]; do
+        ((waited < 120)) || die "#$n: the pull request is merged but the issue is still open"
+        sleep "$MERGE_POLL_SECONDS"
+        waited=$((waited + MERGE_POLL_SECONDS))
+    done
+}
+
+# Run one issue, merge it, and clean up its local branch.
+run_one() {
+    local n="$1" rc=0 branch
+    log "=== issue #$n ==="
+    record "start #$n"
+    "$RUN_ISSUE" "$n" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        record "stopped #$n (exit $rc)"
+        die "#$n stopped (exit $rc); see run_issue.sh status and .auto/logs/. Fix it, then run the queue again" "$rc"
+    fi
+    branch="$(issue_branch "$n")"
+    [[ -n "$branch" ]] || die "#$n: run finished but there is no branch feat/$n-*"
+    prepare_pr "$n" "$branch"
+    merge_and_wait "$n" "$branch"
+    sync_main
+    git branch --quiet -D "$branch" 2>/dev/null || true
+    record "merged #$n ($(gh pr view "$branch" --json url -q .url 2>/dev/null || echo "$branch"))"
+    log "#$n merged; main is at $(git rev-parse --short HEAD)"
+}
+
+# The open issue whose branch HEAD is on (feat/<n>-*), left by a queue that stopped; empty when HEAD is elsewhere.
+interrupted_issue() {
+    local n
+    n="$(git branch --show-current | sed -nE 's#^feat/([0-9]+)-.*#\1#p')"
+    [[ -n "$n" && "$(gh issue view "$n" --json state -q .state 2>/dev/null)" == OPEN ]] && echo "$n" || true
+}
+
+# Checks before the queue starts: gh login, auto-merge allowed, a clean main unless an issue is resumed (its
+# uncommitted build work is expected; run_issue.sh checks the tree itself).
+preflight() {
+    gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
+    [[ "$(gh api 'repos/{owner}/{repo}' -q .allow_auto_merge 2>/dev/null)" == true ]] \
+        || die "auto-merge is off for this repository: gh repo edit --enable-auto-merge"
+    [[ -n "$RESUME" || -z "$(git status --porcelain --untracked-files=no)" ]] || die "the working tree has uncommitted changes"
+}
+
+# Take the queue lock, or stop if another queue is running.
+acquire_lock() {
+    mkdir -p "$AUTO_DIR"
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        local pid
+        pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then die "a queue is already running (pid $pid)"; fi
+        log "removing a stale queue lock"
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" || die "could not remove $LOCK_DIR"
+        mkdir "$LOCK_DIR" || die "could not take $LOCK_DIR"
+    fi
+    echo "$$" >"$LOCK_DIR/pid"
+    trap 'rm -f "$LOCK_DIR/pid"; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+}
+
+# The queue order, each issue's state and its open dependencies.
+cmd_plan() {
+    local open key n deps
+    open="$(open_issues)" || die "gh issue list failed"
+    for key in $ORDER; do
+        n="$(issue_for "$key" "$open")"
+        if [[ -z "$n" ]]; then
+            printf '  [%s]  closed\n' "$key"
+            continue
+        fi
+        deps="$("$RUN_ISSUE" deps "$n")"
+        if [[ -z "$deps" ]]; then printf '  [%s]  #%s  ready\n' "$key" "$n"; else printf '  [%s]  #%s  waits for %s\n' "$key" "$n" "$(tr '\n' ' ' <<<"$deps")"; fi
+    done
+}
+
+# Run issues until none is ready, one stops, or MAX_ISSUES is reached.
+cmd_run() {
+    if [[ -n "${DRY_RUN:-}" ]]; then
+        cmd_plan
+        exit 0
+    fi
+    acquire_lock
+    RESUME="$(interrupted_issue)"
+    preflight
+    rm -f "$STOP_FILE"
+    record "queue started (order: $ORDER)${RESUME:+, resuming #$RESUME}"
+    local count=0 n
+    while true; do
+        [[ ! -f "$STOP_FILE" ]] || die "stop requested" 3
+        if [[ "$MAX_ISSUES" -gt 0 && "$count" -ge "$MAX_ISSUES" ]]; then
+            log "ran $count issue(s), MAX_ISSUES reached"
+            notify "ran $count issue(s)"
+            exit 0
+        fi
+        if [[ -n "$RESUME" ]]; then
+            n="$RESUME"
+            RESUME=""
+            log "resuming #$n on $(git branch --show-current)"
+        else
+            sync_main
+            n="$(next_issue)"
+        fi
+        if [[ -z "$n" ]]; then
+            log "no open issue is ready (all done, or the rest wait for something); ran $count issue(s)"
+            record "queue finished: nothing ready"
+            notify "finished: $count issue(s) merged"
+            exit 0
+        fi
+        run_one "$n"
+        count=$((count + 1))
+    done
+}
+
+# Show the record of the queue and what is ready next.
+cmd_status() {
+    local pid
+    pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then echo "queue: running (pid $pid)"; else echo "queue: not running"; fi
+    echo "record:"
+    tail -20 "$QUEUE_FILE" 2>/dev/null | sed 's/^/  /' || true
+    echo "order:"
+    cmd_plan
+    echo "current issue: (run_issue.sh status)"
+    "$RUN_ISSUE" status 2>/dev/null | sed 's/^/  /' || true
+}
+
+case "${1:-}" in
+    "" | run) cmd_run ;;
+    status) cmd_status ;;
+    stop) mkdir -p "$AUTO_DIR" && touch "$STOP_FILE" && log "stop requested; the queue stops after the current session or before the next issue" && { "$RUN_ISSUE" stop >/dev/null 2>&1 || true; } ;;
+    -h | --help | help) sed -n '2,28p' "$0" ;;
+    *) die "unknown command: $1 (run, status, stop)" ;;
+esac

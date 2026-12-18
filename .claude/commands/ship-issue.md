@@ -11,4 +11,5 @@ Ship stage for GitHub issue #$ARGUMENTS (steps 5, 6 and 7 of the flow in CLAUDE.
    message that ends with `Closes #$ARGUMENTS`.
 6. Push the branch (`git push -u origin <branch>`) and open a pull request with `gh pr create` using
    .github/pull_request_template.md. Tick the met acceptance criteria in the pull request description.
-7. Tell me the pull request link and stop. I try the preview URL and merge.
+7. Tell me the pull request link and stop. I try the preview URL and merge (in `scripts/auto/run_all.sh`, GitHub
+   auto-merges once `check` is green).

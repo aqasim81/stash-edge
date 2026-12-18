@@ -1,6 +1,10 @@
 // PreToolUse hook used only in runner sessions (scripts/auto/runner-settings.json). For Bash it checks the command as
 // below; for the file tools (Edit, Write, MultiEdit, NotebookEdit) it keeps writes inside the project or the temp
 // folder and off protected paths; for Read, Grep and Glob it refuses paths and globs that reach secret files.
+// MCP tools: only the docs servers and the Cloudflare MCP server. Of the Cloudflare tools, the read-only ones are
+// allowed, and `execute` only as one literal request in a fixed form: GET on account paths, and POST/PUT/PATCH only
+// on the resource paths plans create (D1 databases, queues, R2 buckets, KV namespaces, Vectorize indexes, AI
+// Gateways); never DELETE (CLAUDE.md rule 8, automated runs). Every Cloudflare call is logged to RUNNER_AUDIT_LOG.
 // It adds to .claude/hooks/guard-bash.mjs and commit-gate.mjs, which still run: a runner session must stay on the
 // branch of its own issue (RUNNER_ISSUE), keep history, never merge, push elsewhere, skip hooks, change remote
 // Cloudflare resources or touch the files that guard it. Hooks run in every permission mode, bypassPermissions included.
@@ -32,7 +36,7 @@
 // protection on main (checked in preflight).
 /* global process, console -- a Node script; the ESLint config only declares Worker globals */
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ISSUE = process.env.RUNNER_ISSUE ?? '';
@@ -110,7 +114,7 @@ const SECRET_RE = /\.dev\.vars|\.git-credentials|\.config\/gh(?![\w-])|\.ssh(?![
 /** Shell words that may come before a command in a segment. */
 const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'time', 'nohup']);
 /** Paths (relative to the repository) that sessions must not write, and that globs must not reach. */
-const PROTECTED_PATHS = ['.git', '.github', '.claude', 'scripts/auto', '.auto', '.dev.vars'].map((p) => p.split('/'));
+const PROTECTED_PATHS = ['.git', '.github', '.mcp.json', '.claude', 'scripts/auto', '.auto', '.dev.vars'].map((p) => p.split('/'));
 /** Secret paths, as glob targets: no program may glob its way to them. */
 const SECRET_PATHS = ['.dev.vars', '.git-credentials', '.ssh', '.config/gh', '.npmrc', '.netrc', '.wrangler/config'].map((p) =>
 	p.split('/'),
@@ -120,6 +124,7 @@ const PROTECTED_RE = [
 	[/\.git(?![\w-])/, '.git (config, hooks, refs)'],
 	[/\.claude(?![\w-])/, 'the Claude settings, hooks and commands'],
 	[/\.github(?![\w-])/, 'the GitHub workflows (.github), which run with deploy secrets'],
+	[/\.mcp\.json/, 'the MCP server list (.mcp.json), which every session loads'],
 	[/scripts\/auto(?![\w-])/, 'the runner (scripts/auto)'],
 	[/(^|[^\w-])\.auto(?![\w-])/, "the runner's state (.auto)"],
 	[/runner-guard\./, "the runner's guard copy"],
@@ -936,6 +941,7 @@ function globReachesSecret(glob) {
  * temp folder and never to protected paths; the reading tools may not name or glob a secret file.
  */
 function checkTool(tool, toolInput) {
+	if (tool.startsWith('mcp__')) return checkMcpTool(tool, toolInput);
 	if (tool === 'Bash') {
 		if (typeof toolInput.command !== 'string') throw new Blocked('no command to check');
 		return check(toolInput.command);
@@ -958,6 +964,101 @@ function checkTool(tool, toolInput) {
 	}
 }
 
+/** Cloudflare MCP tools that only read: allowed as they are. d1_studio and dns_records refuse writes themselves. */
+const CF_READ_TOOLS = new Set(['search', 'docs', 'whoami', 'workers_diagram', 'd1_studio', 'dns_records']);
+/**
+ * `execute` runs JavaScript the guard cannot run, so it is checked against an allowlist, not a blocklist: the code
+ * must be exactly one request in this form, and nothing else (no variables, no second statement, no calls):
+ *   async () => cloudflare.request({ method: "POST", path: `/accounts/${accountId}/r2/buckets`, body: { ... } })
+ * - method: a literal GET, POST, PUT or PATCH (never DELETE);
+ * - path: a literal string; the only expression allowed in it is ${accountId};
+ * - query and body: plain object literals with no calls, no expressions and no template strings.
+ * GET may read any account path outside CF_PATH_BLOCKED; writes are allowed only under CF_WRITE_PATHS.
+ */
+const CF_REQUEST_RE =
+	/^\s*async\s*\(\s*\)\s*=>\s*\{?\s*(?:return\s+)?(?:await\s+)?cloudflare\.request\(\s*\{\s*method\s*:\s*(['"])(GET|POST|PUT|PATCH)\1\s*,\s*path\s*:\s*(?:"([^"`$\\+]*)"|'([^'`$\\+]*)'|`((?:[^`$\\+]|\$\{accountId\})*)`)\s*((?:,\s*(?:query|body)\s*:\s*[{[][\w\s"':,.\-/@{}[\]]*)*)\s*,?\s*\}\s*\)\s*;?\s*\}?\s*$/;
+/** Account paths (after /accounts/<account>) that sessions may create or change: the resources plans name. */
+const CF_WRITE_PATHS = [
+	/^\/d1\/database\/?$/,
+	/^\/queues(\/[\w-]+\/consumers)?\/?$/,
+	/^\/r2\/buckets(\/[\w.-]+\/cors)?\/?$/,
+	/^\/storage\/kv\/namespaces\/?$/,
+	/^\/vectorize\/v2\/indexes(\/[\w-]+\/metadata_index\/create)?\/?$/,
+	/^\/ai-gateway\/gateways(\/[\w-]+)?\/?$/,
+];
+/** Paths no request may name, not even a GET. */
+const CF_PATH_BLOCKED = [
+	[
+		/secret|token|api[_-]?key|credential|password|\/members|\/roles|\/memberships|\/user\b|\/users\b/i,
+		'secrets, tokens, members or the user account',
+	],
+	[/\/subscriptions|\/billing|\/registrar/i, 'billing, subscriptions or domain registration'],
+	[/\/d1\/database\/[^/]*\/(query|raw|import|export|time_travel)/i, 'SQL on a remote D1 database (migrations run in CI)'],
+];
+
+/** Checks a Cloudflare MCP call (mcp__plugin_cloudflare_cloudflare__<name>). */
+function checkCloudflareTool(name, toolInput) {
+	if (CF_READ_TOOLS.has(name)) return;
+	if (name !== 'execute') throw new Blocked(`Cloudflare MCP tool ${name} is not allowed in runner sessions`);
+	const code = toolInput.code;
+	if (typeof code !== 'string') throw new Blocked('Cloudflare execute without code');
+	const m = CF_REQUEST_RE.exec(code);
+	if (!m)
+		throw new Blocked(
+			'Cloudflare execute: the code must be one request written as async () => cloudflare.request({ method: "POST", path: `/accounts/${accountId}/...`, body: { ... } }), with literal values only',
+		);
+	if (/delete/i.test(code)) throw new Blocked('Cloudflare execute: the word delete (deleting is never allowed)');
+	const [, , method, dq, sq, tpl, rest_options] = m;
+	if (/\b(method|path)\b/.test(rest_options ?? ''))
+		throw new Blocked('Cloudflare execute: method or path inside query or body (each may appear once, first)');
+	// The options must stay inside the request object: brackets outside strings never close more than they open.
+	let depth = 0;
+	for (const ch of (rest_options ?? '').replace(/"[^"]*"|'[^']*'/g, '""')) {
+		if (ch === '{' || ch === '[') depth++;
+		if (ch === '}' || ch === ']') depth--;
+		if (depth < 0) throw new Blocked('Cloudflare execute: the options close the request object early');
+	}
+	if (depth !== 0) throw new Blocked('Cloudflare execute: unbalanced brackets in the options');
+	// At the top level of the options only `query` and `body` may appear.
+	let top = (rest_options ?? '').replace(/"[^"]*"|'[^']*'/g, '""');
+	while (/[{[][^{}[\]]*[}\]]/.test(top)) top = top.replace(/[{[][^{}[\]]*[}\]]/g, 'V');
+	if (!/^(\s*,\s*(query|body)\s*:\s*V)*\s*$/.test(top))
+		throw new Blocked('Cloudflare execute: only query and body may follow method and path');
+	const path = (dq ?? sq ?? tpl ?? '').replaceAll('${accountId}', 'ACCOUNT');
+	if (/\.\.|\/\/|%|\?|#/.test(path)) throw new Blocked(`Cloudflare execute: path ${path} is not a plain path`);
+	for (const [re, why] of CF_PATH_BLOCKED) if (re.test(path)) throw new Blocked(`Cloudflare execute: ${why}`);
+	const account = /^\/accounts\/(ACCOUNT|[0-9a-f]{32})(\/.*)?$/.exec(path);
+	if (method === 'GET') {
+		if (account || path === '/accounts') return;
+		throw new Blocked(`Cloudflare execute: GET ${path} is outside /accounts/<account>`);
+	}
+	const rest = account?.[2] ?? '';
+	if (!account || !CF_WRITE_PATHS.some((re) => re.test(rest)))
+		throw new Blocked(`Cloudflare execute: ${method} ${path} is not a resource sessions may create or change (see CF_WRITE_PATHS)`);
+}
+
+/** Checks an MCP tool call: the project's docs servers and the Cloudflare MCP server only. */
+function checkMcpTool(tool, toolInput) {
+	if (/^mcp__cloudflare-docs__[a-z0-9-]+(_[a-z0-9-]+)*$|^mcp__plugin_cloudflare_cloudflare__docs$/.test(tool)) return;
+	const cf = /^mcp__plugin_cloudflare_cloudflare__(\w+)$/.exec(tool);
+	if (!cf) throw new Blocked(`MCP tool ${tool} is not allowed in runner sessions`);
+	checkCloudflareTool(cf[1], toolInput);
+}
+
+/** Appends one Cloudflare MCP call and the guard's verdict to the runner's audit log (RUNNER_AUDIT_LOG), if set. */
+function auditCloudflare(tool, toolInput, verdict) {
+	const log = process.env.RUNNER_AUDIT_LOG;
+	if (!log || !tool.startsWith('mcp__plugin_cloudflare_cloudflare__')) return;
+	const line = {
+		time: new Date().toISOString(),
+		issue: ISSUE,
+		tool: tool.replace('mcp__plugin_cloudflare_cloudflare__', ''),
+		verdict,
+		input: toolInput,
+	};
+	appendFileSync(log, `${JSON.stringify(line)}\n`);
+}
+
 /** Reads the hook JSON from stdin. */
 async function readStdin() {
 	let raw = '';
@@ -971,7 +1072,14 @@ try {
 		throw new Blocked(`the session shell must be bash (SHELL=${process.env.SHELL ?? ''}); the guard reads commands as bash`);
 	const input = await readStdin();
 	if (typeof input?.cwd === 'string' && input.cwd.startsWith('/')) CWD.dir = input.cwd;
-	checkTool(input?.tool_name ?? 'Bash', input?.tool_input ?? {});
+	const tool = input?.tool_name ?? 'Bash';
+	try {
+		checkTool(tool, input?.tool_input ?? {});
+	} catch (e) {
+		auditCloudflare(tool, input?.tool_input ?? {}, `blocked: ${e instanceof Error ? e.message : String(e)}`);
+		throw e;
+	}
+	auditCloudflare(tool, input?.tool_input ?? {}, 'allowed');
 } catch (e) {
 	// Fail closed: a crash, bad input or a rule hit all block the call.
 	const reason = e instanceof Blocked ? e.message : `guard error (${e instanceof Error ? e.message : String(e)})`;

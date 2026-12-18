@@ -1,4 +1,4 @@
-Closes # <!-- or "Part of #" while a (manual) slice is still open -->
+Closes # <!-- the pull request always closes its issue; open (manual) steps go under "Manual steps for Ahmad" -->
 
 ## What changed
 

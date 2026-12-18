@@ -33,6 +33,12 @@ green gate after each session. When the gate is red, a FIX session gets the outp
 request; Ahmad does the manual steps, tries the preview and merges. Commands: `status`, `pause`, `resume`, `stop`;
 details in the script's header. Self-test: `scripts/auto/selftest.sh`.
 
+`scripts/auto/run_all.sh` runs every open issue in one go: the next issue whose dependencies are closed, in the order
+of the main chain, through `run_issue.sh`; then it turns on GitHub auto-merge for the pull request, waits until GitHub
+has merged it (only with `check` green) and closed the issue, updates `main` and goes on. It stops on `BLOCKED`, a
+failed check it cannot fix, a pull request that does not merge, or when no issue is ready. Commands: `status`,
+`stop`; `DRY_RUN=1` prints the order. Run it as `caffeinate -i scripts/auto/run_all.sh`.
+
 Prerequisite: branch protection on `main` (pull request required, required status check `check` from
 `.github/workflows/ci.yml`, no force-push, no deletion, enforced for admins).
 The runner refuses to start without it, because the guard is a seat belt, not a sandbox.
@@ -48,8 +54,19 @@ In an automated run (and only there):
   Sessions cannot change `.github/`.
 - **BLOCKED:** a decision that cannot be undone, or that changes PRD.md or the issue's scope, stops the run. The
   session ends its final message with `BLOCKED: <reason>`.
-- **Manual slices:** work that needs Ahmad (remote commands, deploy, live URL, checks by hand) is a slice written
-  `- [ ] n. (manual) ...`. The build skips it, and the pull request lists it with its commands.
+- **Rule 8 exception (Cloudflare MCP):** sessions create and configure the Cloudflare resources the approved plan
+  names through the Cloudflare MCP server (`mcp__plugin_cloudflare_cloudflare__*`), record them in the plan and in
+  PROGRESS.md, and never delete anything. The guard allows one literal request per call: GET on account paths, and
+  POST/PUT/PATCH only on D1 databases, queues, R2 buckets, KV namespaces, Vectorize indexes and AI Gateways; never
+  DELETE, never secrets, tokens, members or billing; every call is logged
+  to `.auto/logs/cloudflare-calls.log`, and the queue lists the changes in the pull request. Remote `wrangler`
+  commands stay blocked; CI deploys after the merge.
+- **Rule 10 exception (run_all.sh only):** the queue script, never a session, turns on GitHub auto-merge for the
+  issue's pull request; GitHub merges it only when the required check `check` is green. Nobody tries the change
+  before it lands on `main`: tests, review and CI are the gates.
+- **Manual slices:** work that needs Ahmad (Worker secrets, a domain, Cloudflare Access, checks by hand) is a slice
+  written `- [ ] n. (manual) ...`. The build skips it, and the pull request and PROGRESS.md list it with its commands.
+  The pull request still closes the issue, so the queue can go on.
 
 ## Rules
 
@@ -63,11 +80,14 @@ In an automated run (and only there):
 6. Code changes (`src/`, `migrations/`, `public/`, `wrangler.jsonc`) are committed only in the ship stage, after simplify
    and review. A hook enforces this. Stage and commit in separate commands; never `git commit -a`.
 7. `npm run check` and `npm test -- --run` must pass before every commit.
-8. Do not create or change remote Cloudflare resources. Add the command to "Commands for Ahmad" in PROGRESS.md.
-   Use `wrangler`, not `cf`; do not use the Cloudflare API MCP server (`mcp.cloudflare.com`). The docs MCP server is fine.
+8. Do not create or change remote Cloudflare resources (automated runs: see the Cloudflare MCP exception above).
+   Add the command to "Commands for Ahmad" in PROGRESS.md.
+   Use `wrangler`, not `cf`; do not use the Cloudflare API MCP server (`mcp.cloudflare.com`, the Cloudflare plugin's server), except in
+   automated runs as described above. The docs MCP server is fine.
 9. Code style as in `src/`: small functions, a short doc comment on each, bound SQL parameters only, page text shown with
    `textContent`, never as HTML. Never commit `.dev.vars` or any secret.
-10. Never merge, never push to `main`, never force-push. Ahmad merges after trying the preview URL.
+10. Never merge, never push to `main`, never force-push. Ahmad merges after trying the preview URL (`run_all.sh`:
+    see the auto-merge exception above).
 
 ## Commands
 

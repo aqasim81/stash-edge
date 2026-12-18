@@ -27,6 +27,7 @@
 #   run_issue.sh status                          show what is running and the next stage
 #   run_issue.sh pause | resume                  hold at the next checkpoint between sessions | release it
 #   run_issue.sh stop [--now]                    exit after the current session | kill it now (resume continues it)
+#   run_issue.sh deps <n>                        print the issue's dependencies that are still open (for run_all.sh)
 # Run it plugged in, under caffeinate:  caffeinate -i scripts/auto/run_issue.sh 1
 # Exit codes: 0 done (or --until reached), 1 stopped by a check or BLOCKED, 3 stopped on request.
 # Prerequisites: this runner merged into main, and branch protection on main (pull request required, no force-push,
@@ -280,7 +281,7 @@ checkpoint() {
 protected_state() {
     {
         git config --local --list 2>/dev/null | grep -v '^branch\.' || true
-        find scripts/auto .claude .git/hooks ${RUNNER_GUARD:+"$(dirname "$RUNNER_GUARD")"} -type f ! -path '.claude/state/*' \
+        find scripts/auto .claude .git/hooks .mcp.json ${RUNNER_GUARD:+"$(dirname "$RUNNER_GUARD")"} -type f ! -path '.claude/state/*' \
             2>/dev/null | LC_ALL=C sort \
             | while IFS= read -r f; do shasum "$f"; done || true
     } | shasum | cut -d' ' -f1
@@ -293,12 +294,14 @@ main_protected() {
         2>/dev/null)" == true ]]
 }
 
-# Issue keys from the issue's "Depends on: [6b], [13]" line that are not closed yet.
+# Issue keys from the issue's "Depends on: [6b], [13]" sentence that are not closed yet. Fails (exit 1) when
+# GitHub cannot be read, so a gh error never looks like "no open dependencies".
 open_dependencies() {
-    local keys key all
-    keys="$(gh issue view "$ISSUE" --json body -q .body 2>/dev/null | grep -io 'depends on:.*' | grep -o '\[[^]]*\]' | tr -d '[]' || true)"
+    local body keys key all
+    body="$(gh issue view "$ISSUE" --json body -q .body)" || return 1
+    keys="$(grep -io 'depends on:[^.]*' <<<"$body" | grep -o '\[[^]]*\]' | tr -d '[]' || true)"
     [[ -n "$keys" ]] || return 0
-    all="$(gh issue list --state all --limit 300 --json number,title,state -q '.[] | "\(.state) \(.title)"')"
+    all="$(gh issue list --state all --limit 300 --json number,title,state -q '.[] | "\(.state) \(.title)"')" || return 1
     for key in $keys; do
         grep -q "^CLOSED \[$key\] " <<<"$all" || echo "$key"
     done
@@ -319,7 +322,7 @@ preflight() {
         [[ -f "$tool" ]] || die "missing $tool"
     done
     gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
-    deps="$(open_dependencies)"
+    deps="$(open_dependencies)" || die "could not read issue #$ISSUE or the issue list from GitHub"
     [[ -z "$deps" ]] || die "issue #$ISSUE depends on issues that are still open: $deps"
     git fetch --quiet origin || die "git fetch origin failed"
     git cat-file -e origin/main:scripts/auto/guard.mjs 2>/dev/null \
@@ -625,6 +628,9 @@ cmd_run() {
     ISSUE="$1"
     shift
     export RUNNER_ISSUE="$ISSUE"
+    # The guard appends every Cloudflare MCP call (and its verdict) here; sessions cannot write .auto/.
+    mkdir -p "$LOG_DIR"
+    export RUNNER_AUDIT_LOG="$REPO_ROOT/$LOG_DIR/cloudflare-calls.log"
     # Sessions run their commands in $SHELL; the guard reads them as bash, and blocks everything under another shell.
     export SHELL=/bin/bash
     while [[ $# -gt 0 ]]; do
@@ -773,7 +779,8 @@ main() {
         resume) shift; cmd_resume "$@" ;;
         stop) shift; cmd_stop "$@" ;;
         run) shift; cmd_run "$@" ;;
-        "" | -h | --help | help) sed -n '2,36p' "$0" ;;
+        deps) [[ "${2:-}" =~ ^[0-9]+$ ]] || die "usage: run_issue.sh deps <issue number>"; ISSUE="$2"; open_dependencies || die "could not read issue #$ISSUE from GitHub" ;;
+        "" | -h | --help | help) sed -n '2,43p' "$0" ;;
         *) cmd_run "$@" ;;
     esac
 }

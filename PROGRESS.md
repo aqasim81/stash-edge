@@ -53,6 +53,8 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 | CI/CD     | Cloudflare dashboard → My Profile → API Tokens → Create Token → Custom token: Account › Workers Scripts › Edit, Account › D1 › Edit, Account › Queues › Edit, limited to your account. Store it only as a secret of the Environment `production` (below), never as a repository secret |      |
 | CI/CD     | `gh secret set CLOUDFLARE_API_TOKEN --env production` (paste the token)                                                                                                                                                                                                                |      |
 | CI/CD     | `gh secret set CLOUDFLARE_ACCOUNT_ID --env production` (the account id from `npx wrangler whoami`)                                                                                                                                                                                     |      |
+| Queue     | Sign in the Cloudflare MCP server again with the products the issues need: in an interactive `claude` session run `/mcp`, choose the Cloudflare plugin, re-authenticate, and allow (read and edit) Workers, D1, Queues, R2, KV, Vectorize, AI Gateway and Workers AI                   |      |
+| Queue     | Then `caffeinate -i scripts/auto/run_all.sh` (Claude turns on repository auto-merge after the queue's pull request is merged)                                                                                                                                                          |      |
 | CI/CD     | After 6b's remote resources exist (6b's commands): `gh variable set DEPLOY_ENABLED --body true`; from then on every push to `main` deploys. Until then the `deploy` job is skipped                                                                                                     |      |
 
 ### 6c. Platform fixes (right after 6b)
@@ -73,6 +75,15 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 ## Decisions log
 
 Write one line per decision: what, why, what the alternative was. These are the answers to "why did you choose X?".
+
+- All issues in one go (2026-12-18): `scripts/auto/run_all.sh` runs the issues in dependency order and turns on
+  GitHub auto-merge for each finished pull request, so GitHub merges once the required check `check` is green and the
+  next issue can start. Alternative: Ahmad merges each pull request by hand, which keeps a person trying each change
+  but stops the chain after every issue.
+- Runner sessions create Cloudflare resources through the Cloudflare MCP server (2026-12-18), not Ahmad by hand: the
+  queue needs no stops for buckets, indexes or namespaces. Limits: no deletes, no Worker deploys (CI does those), no
+  SQL on remote D1, no secrets, tokens, billing, zones or DNS, and every call is logged. Alternative: let the CI deploy
+  job create missing resources with its scoped token (no session ever has account access), or manual slices.
 
 - CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
   merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.
