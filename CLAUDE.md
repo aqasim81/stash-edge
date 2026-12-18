@@ -76,12 +76,12 @@ At most two sessions at a time.
   15 (after 6c), 16 (after 8), the k6 scripts for 18 and `docs/waf-rules.md` for 17.
 
 ```bash
-git worktree add ../my-stash-side -b feat/<issue>-<name> main
-cd ../my-stash-side && npm install && claude
+git worktree add ../stash-edge-side -b feat/<issue>-<name> main
+cd ../stash-edge-side && npm install && claude
 ```
 
 - Run the dev server on another port: `npx wrangler dev --port 8788`. Local D1, KV and R2 data live in each worktree's `.wrangler/`.
 - Rebase on `main` after every merge: `git fetch && git rebase origin/main`.
 - Do not edit the decisions log or demo script in PROGRESS.md there; put proposed lines in the pull request description.
 - Expect conflicts in `wrangler.jsonc`, `src/index.ts` and `worker-configuration.d.ts`; after resolving, run `npx wrangler types`.
-- Remove the worktree when the pull request is merged: `git worktree remove ../my-stash-side`.
+- Remove the worktree when the pull request is merged: `git worktree remove ../stash-edge-side`.
