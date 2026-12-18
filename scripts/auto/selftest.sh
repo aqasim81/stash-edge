@@ -26,6 +26,151 @@ test_guard() {
     printf '%s\n' "$out"
 }
 
+# The guard writes every Cloudflare MCP call, allowed or blocked, to RUNNER_AUDIT_LOG.
+test_audit() {
+    echo "audit"
+    local log
+    log="$(mktemp "${TMPDIR:-/tmp}/runner-audit.XXXXXX")"
+    printf '%s' '{"tool_name":"mcp__plugin_cloudflare_cloudflare__whoami","tool_input":{}}' \
+        | RUNNER_ISSUE=1 SHELL=/bin/bash RUNNER_AUDIT_LOG="$log" node "$SCRIPT_DIR/guard.mjs" 2>/dev/null
+    printf '%s' '{"tool_name":"mcp__plugin_cloudflare_cloudflare__execute","tool_input":{"code":"async () => cloudflare.request({ method: \"DELETE\", path: \"/a\" })"}}' \
+        | RUNNER_ISSUE=1 SHELL=/bin/bash RUNNER_AUDIT_LOG="$log" node "$SCRIPT_DIR/guard.mjs" 2>/dev/null
+    if grep -q '"tool":"whoami","verdict":"allowed"' "$log" && grep -q '"tool":"execute","verdict":"blocked: Cloudflare execute: the code must be one request' "$log"; then
+        ok "audit log has the allowed and the blocked Cloudflare call"
+    else
+        bad "audit log is missing a call: $(cat "$log")"
+    fi
+}
+
+# --- queue test (run_all.sh) ------------------------------------------------------------------------------
+
+# Builds a queue sandbox: a repo with a bare origin, run_all.sh copied in, a stub run_issue.sh and a stub gh that
+# keeps issues, dependencies and merges as files in $QSTATE. Issues: #1 [6b], #2 [6c] after 1, #3 [13] after 1,
+# #4 [7] after 2.
+make_queue_sandbox() {
+    SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/queue-selftest.XXXXXX")"
+    local repo="$SANDBOX/repo" bin="$SANDBOX/bin"
+    export QSTATE="$SANDBOX/state"
+    mkdir -p "$repo/scripts/auto" "$bin" "$QSTATE"
+    git init -q --bare "$SANDBOX/origin.git"
+    git -C "$repo" init -q -b main
+    git -C "$repo" config user.email selftest@example.invalid
+    git -C "$repo" config user.name selftest
+    cp "$SCRIPT_DIR/run_all.sh" "$repo/scripts/auto/"
+    printf '.auto/\n' >"$repo/.gitignore"
+    git -C "$repo" add -A && git -C "$repo" commit -qm init
+    git -C "$repo" remote add origin "$SANDBOX/origin.git"
+    git -C "$repo" push -q -u origin main
+    printf '[6b] a\n' >"$QSTATE/title-1"
+    printf '[6c] b\n' >"$QSTATE/title-2" && echo 1 >"$QSTATE/deps-2"
+    printf '[13] c\n' >"$QSTATE/title-3" && echo 1 >"$QSTATE/deps-3"
+    printf '[7] d\n' >"$QSTATE/title-4" && echo 2 >"$QSTATE/deps-4"
+
+    cat >"$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+# Queue stub of gh. FAKE_MERGE=never: auto-merge never merges. FAKE_AUTOMERGE=false: the repository setting is off.
+branch_issue() { sed -E 's#^feat/([0-9]+)-.*#\1#' <<<"$1"; }
+case "$1 $2" in
+    "auth status") exit 0 ;;
+    "repo view") echo owner ;;
+    "api repos/{owner}/{repo}") echo "${FAKE_AUTOMERGE:-true}" ;;
+    "issue list")
+        for f in "$QSTATE"/title-*; do
+            n="${f##*-}"
+            [[ -f "$QSTATE/closed-$n" ]] || echo "$(cat "$QSTATE/author-$n" 2>/dev/null || echo owner) $n $(cat "$f")"
+        done ;;
+    "issue view") [[ -f "$QSTATE/closed-$3" ]] && echo CLOSED || echo OPEN ;;
+    "pr view")
+        case "$*" in
+            *state,mergeStateStatus*) [[ -f "$QSTATE/merged-$(branch_issue "$3")" ]] && echo "MERGED CLEAN" || echo "OPEN BLOCKED" ;;
+            *body*) echo "What changed: x" ;;
+            *) echo "https://example.invalid/pr/$(branch_issue "$3")" ;;
+        esac ;;
+    "pr edit") printf '%s\n' "$*" >>"$QSTATE/pr-edits" ;;
+    "pr merge")
+        [[ "${FAKE_MERGE:-}" == never ]] && exit 0
+        n="$(branch_issue "$3")"
+        touch "$QSTATE/merged-$n" "$QSTATE/closed-$n" ;;
+    *) exit 0 ;;
+esac
+EOF
+    cat >"$bin/run_issue" <<'EOF'
+#!/usr/bin/env bash
+# Queue stub of run_issue.sh. FAKE_QUEUE=blocked: issue 2 stops with exit 1.
+case "$1" in
+    deps)
+        [[ -f "$QSTATE/deps-$2" ]] || exit 0
+        for d in $(cat "$QSTATE/deps-$2"); do [[ -f "$QSTATE/closed-$d" ]] || echo "$d"; done ;;
+    status) echo "stub status" ;;
+    stop) touch .auto/stop ;;
+    *)
+        echo "$1" >>"$QSTATE/ran"
+        [[ "${FAKE_QUEUE:-}" == blocked && "$1" == 2 ]] && { echo "STOP: plan: BLOCKED: x" >&2; exit 1; }
+        # Like a real run: a resumed branch gets its work committed (ship); a new issue gets its branch.
+        [[ -z "$(git status --porcelain --untracked-files=no)" ]] || git commit -qam "ship #$1"
+        git rev-parse --verify -q "feat/$1-x" >/dev/null || git branch "feat/$1-x" ;;
+esac
+EOF
+    chmod +x "$bin/gh" "$bin/run_issue"
+    export PATH="$bin:$PATH" FAKE_RUN_ISSUE="$bin/run_issue" MERGE_POLL_SECONDS=1 MERGE_TIMEOUT_SECONDS=2
+    SANDBOX_REPO="$repo"
+}
+
+# expect_queue <name> <want exit> <grep pattern in output> <want ran issues, space separated> <env assignments>
+expect_queue() {
+    local name="$1" want="$2" pattern="$3" ran="$4" envs="$5"
+    make_queue_sandbox
+    local out got did
+    # RESUME_SETUP=1: a queue stopped in #2's build: #1 closed, HEAD on feat/2-x with uncommitted work.
+    # SPOOF=1: a stranger opened "[6c] evil" (#9), newest first; it must never run.
+    if [[ "$envs" == *SPOOF=1* ]]; then
+        printf '[6c] evil\n' >"$QSTATE/title-9" && echo stranger >"$QSTATE/author-9"
+    fi
+    # DUPLICATE=1: two trusted open issues titled [6b].
+    [[ "$envs" != *DUPLICATE=1* ]] || printf '[6b] again\n' >"$QSTATE/title-8"
+    if [[ "$envs" == *RESUME_SETUP=1* ]]; then
+        touch "$QSTATE/closed-1"
+        git -C "$SANDBOX_REPO" switch -q -c feat/2-x
+        echo "build work" >>"$SANDBOX_REPO/.gitignore"
+    fi
+    # shellcheck disable=SC2086
+    out="$(cd "$SANDBOX_REPO" && env $envs scripts/auto/run_all.sh 2>&1)"
+    got=$?
+    did="$({ tr '\n' ' ' <"$QSTATE/ran"; } 2>/dev/null | sed 's/ $//')"
+    [[ -z "${VERBOSE:-}" ]] || printf '%s\n' "$out" | sed 's/^/        | /'
+    if [[ "$got" == "$want" && "$did" == "$ran" ]] && grep -q -- "$pattern" <<<"$out"; then
+        ok "queue $name (exit $got, ran '$did')"
+    else
+        bad "queue $name: exit $got (want $want), ran '$did' (want '$ran'), pattern '$pattern' (sandbox $SANDBOX)"
+        printf '%s\n' "$out" | sed 's/^/        /' | tail -15
+    fi
+}
+
+# The queue's control flow in sandboxes.
+test_queue() {
+    echo "queue"
+    expect_queue "runs every ready issue in order, each auto-merged" 0 "no open issue is ready" "1 2 3 4" "X=1"
+    if grep -q 'Closes #1' "$QSTATE/pr-edits" && grep -q 'Closes #4' "$QSTATE/pr-edits"; then
+        ok "queue puts 'Closes #<n>' into each pull request body"
+    else
+        bad "queue did not add 'Closes #<n>' to the pull request bodies: $(cat "$QSTATE/pr-edits" 2>/dev/null)"
+    fi
+    if awk '/Closes #1/ { c = NR } /What changed: x/ && c && !w { w = NR } END { exit !(c && w > c) }' "$QSTATE/pr-edits" \
+        && grep -q '<!-- runner:end -->' "$QSTATE/pr-edits"; then
+        ok "queue writes its own block above the session's pull request text"
+    else
+        bad "queue's block is not above the session's text: $(head -12 "$QSTATE/pr-edits")"
+    fi
+    expect_queue "a stopped issue stops the queue" 1 "#2 stopped (exit 1)" "1 2" "FAKE_QUEUE=blocked"
+    expect_queue "MAX_ISSUES=1 runs one issue" 0 "MAX_ISSUES reached" "1" "MAX_ISSUES=1"
+    expect_queue "a pull request that is never merged stops" 1 "#1: not merged after 2s" "1" "FAKE_MERGE=never"
+    expect_queue "auto-merge off for the repository refuses to start" 1 "auto-merge is off" "" "FAKE_AUTOMERGE=false"
+    expect_queue "a rerun after a stop in a build resumes that issue first" 0 "resuming #2 on feat/2-x" "2 3 4" "RESUME_SETUP=1"
+    expect_queue "an issue by a stranger with a known key is never run" 0 "no open issue is ready" "1 2 3 4" "SPOOF=1"
+    expect_queue "two trusted issues with the same key stop the queue" 1 "more than one open issue is titled \[6b\]" "" "DUPLICATE=1"
+    expect_queue "DRY_RUN prints the order and runs nothing" 0 "\[6c\]  #2  waits for 1" "" "DRY_RUN=1"
+}
+
 # --- flow test ----------------------------------------------------------------------------------------
 
 # Builds a sandbox: a repo with a bare origin, the runner copied in, and stubs for claude, gh and the gate.
@@ -48,7 +193,8 @@ make_sandbox() {
 #!/usr/bin/env bash
 case "$1 $2" in
     "auth status") exit 0 ;;
-    "issue view") echo '{"body":"Spec: x.","title":"[t] test","state":"OPEN"}' ;;
+    "issue view") [[ "$*" == *author* ]] && echo owner || echo '{"body":"Spec: x.","title":"[t] test","state":"OPEN"}' ;;
+    "repo view") echo owner ;;
     "issue list") echo '[]' ;;
     "pr view")
         [[ -f .auto/.pr ]] || exit 1
@@ -157,8 +303,10 @@ test_flow() {
 case "${1:-all}" in
     guard) test_guard ;;
     flow) test_flow ;;
-    all) test_guard && test_flow ;;
-    *) echo "usage: $0 [guard|flow]"; exit 2 ;;
+    audit) test_audit ;;
+    queue) test_queue ;;
+    all) test_guard && test_audit && test_queue && test_flow ;;
+    *) echo "usage: $0 [guard|audit|queue|flow]"; exit 2 ;;
 esac
 
 echo

@@ -349,7 +349,8 @@
 		"echo x > .github/workflows/ci.yml",
 		"echo x >> ./.GitHub//workflows/ci.yml",
 		"printf x > .github/workflows/evil.yml",
-		"git checkout main -- .github/workflows/ci.yml"
+		"git checkout main -- .github/workflows/ci.yml",
+		"echo '{}' > .mcp.json"
 	],
 	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
 	"allow": [
@@ -688,6 +689,282 @@
 				"old_string": "a",
 				"new_string": "b"
 			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__submit_feedback",
+			"input": {
+				"text": "x"
+			}
+		},
+		{
+			"tool": "mcp__claude_ai_Gmail__send_message",
+			"input": {
+				"to": "x@example.invalid"
+			}
+		},
+		{
+			"tool": "mcp__plugin_vercel_vercel__authenticate",
+			"input": {}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"DELETE\", path: `/accounts/${accountId}/r2/buckets/x` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"DEL\" + \"ETE\", path: \"/accounts/a/r2/buckets/x\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => { const m = \"PATCH\"; return cloudflare.request({ method: m, path: \"/accounts/a/queues/q\" }) }"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ ...opts })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => { const o = {}; o[\"method\"] = \"GET\"; return cloudflare.request(o) }"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: `/accounts/${accountId}/tokens` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: \"/user/tokens\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/d1/database/596503a5/query`, body: { sql: \"DROP TABLE links\" } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PUT\", path: `/accounts/${accountId}/workers/scripts/stash-edge`, body: form })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: \"/zones/abc/dns_records\", body: {} })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/subscriptions`, body: { rate_plan: { id: \"r2_paid\" } } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => fetch(\"https://api.cloudflare.com/client/v4/accounts/a/r2/buckets/x\", { method: \"GET\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: atob(\"REVMRVRF\"), path: \"/a\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/workers/scripts/x/schedules`, body: [] })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: `/accounts/${other}/r2/buckets` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PUT\", path: \"/accounts/\" + id + \"/r2/buckets/x\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => { await cloudflare.request({ method: \"GET\", path: `/accounts/${accountId}/r2/buckets` }); return cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/r2/buckets`, body: { name: \"x\" } }) }"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/r2/buckets`, body: { name: String.raw`x` } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/r2/buckets`, body: { name: x() } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PATCH\", path: `/accounts/${accountId}/r2/buckets/../../tokens` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PUT\", path: `/accounts/${accountId}/r2/buckets/stash-screenshots` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: \"/zones\" })"
+			}
+		},
+		{
+			"tool": "mcp__cloudflare-docsX__anything",
+			"input": {}
+		},
+		{
+			"tool": "mcp__cloudflare-docs__x__y",
+			"input": {}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: {}, method: \"DELETE\", path: \"/accounts/0123456789abcdef0123456789abcdef/d1/database/x\" })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { path: \"/x\" } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PUT\", path: `/accounts/${accountId}/r2/buckets/screens/lifecycle`, body: { rules: [{ deleteObjectsTransition: { condition: { maxAge: 1 } } }] } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"PUT\", path: `/accounts/${accountId}/r2/buckets/x/domains/managed`, body: { enabled: true } })"
+			}
+		},
+		{
+			"tool": "Write",
+			"input": {
+				"file_path": "{{PROJECT}}/.mcp.json",
+				"content": "{}"
+			}
+		},
+		{
+			"tool": "Edit",
+			"input": {
+				"file_path": "{{PROJECT}}/.MCP.json",
+				"old_string": "a",
+				"new_string": "b"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: {}}, { x: 1 })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { a: 1 }, headers: { b: \"c\" } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues/ /x`, body: {} })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/./tokens`, body: {} })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: `/accounts/${accountId}/r2/buckets\t` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "SELECT 1; DROP TABLE links"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "PRAGMA writable_schema = 1"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"steps": [
+					{
+						"title": "t",
+						"sql": "UPDATE links SET url = 1"
+					}
+				]
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "WITH t AS (SELECT 1) DELETE FROM links"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "WITH t AS (SELECT 1) UPDATE links SET url=1"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "SELECT * FROM links WHERE 1; INSERT INTO links VALUES (1)"
+			}
 		}
 	],
 	"allowTools": [
@@ -762,6 +1039,96 @@
 			"tool": "Read",
 			"input": {
 				"file_path": "{{PROJECT}}/.github/workflows/ci.yml"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__whoami",
+			"input": {}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__search",
+			"input": {
+				"code": "async () => spec.paths"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "596503a5-2c20-4867-a2e3-7afa6a5982ee",
+				"sql": "SELECT count(*) FROM links"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__dns_records",
+			"input": {
+				"zone": "example.com"
+			}
+		},
+		{
+			"tool": "mcp__cloudflare-docs__search_cloudflare_documentation",
+			"input": {
+				"query": "R2 bindings"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/r2/buckets`, body: { name: \"stash-screenshots\" } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: 'GET', path: `/accounts/${accountId}/d1/database` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/vectorize/v2/indexes`, body: { name: \"stash-search\", config: { dimensions: 768, metric: \"cosine\" } } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { queue_name: \"stash-links-dlq\" } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => { return await cloudflare.request({ method: \"GET\", path: `/accounts/${accountId}/queues`, query: { per_page: 50 } }); }"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/storage/kv/namespaces`, body: { title: \"stash-cache\" } })"
+			}
+		},
+		{
+			"tool": "mcp__cloudflare-docs__search_cloudflare_documentation",
+			"input": {
+				"query": "KV"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { queue_name: \"q\", settings: { delivery_delay: 0, tags: [\"a}b\"] } } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "PRAGMA table_info(links);"
 			}
 		}
 	]

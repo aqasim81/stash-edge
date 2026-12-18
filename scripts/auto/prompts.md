@@ -18,8 +18,31 @@ Follow CLAUDE.md, including its "Automated runs" section.
 - **When to stop.** Stop only for a decision that cannot be undone, or one that changes PRD.md or the issue's scope.
   Write it under Auto-decisions marked OPEN, and make the last line of your final message exactly
   `BLOCKED: <one-line reason>`.
-- **Remote resources.** Remote Cloudflare commands are never run (rule 8). Work that needs them is a `(manual)` slice,
-  which Ahmad does after the pull request.
+- **Remote resources (rule 8, automated runs).** Create the Cloudflare resources the approved plan names (D1
+  database, queue, R2 bucket, KV namespace, Vectorize index, AI Gateway, ...) with the Cloudflare MCP server:
+  `mcp__plugin_cloudflare_cloudflare__search` to find the endpoint, then `execute` with
+  `cloudflare.request({ method: "POST", path: ..., body: ... })`.
+  - Each `execute` call is exactly one request, with literal values only (no variables, no second statement, no
+    function calls, no `method` or `path` inside the body), in this form:
+
+    ```js
+    async () => cloudflare.request({ method: 'POST', path: `/accounts/${accountId}/r2/buckets`, body: { name: 'x' } });
+    ```
+
+    The method is `"GET"`, `"POST"`, `"PUT"` or `"PATCH"`; `${accountId}` is the only expression allowed in the
+    path; the word "delete" may not appear anywhere in the code.
+
+  - GET may read any path under `/accounts/${accountId}`. Writes are allowed only for D1 databases, queues (and their
+    consumers), R2 buckets (and their CORS), KV namespaces, Vectorize indexes (and metadata indexes) and AI
+    Gateways. Anything else the plan needs is a `(manual)` slice.
+  - First check with a GET whether the resource already exists; reuse it rather than creating a second one.
+  - Never delete anything, and never change a resource the plan does not name. The guard also blocks: Workers
+    scripts and deployments (CI deploys from main), SQL on a remote D1 database (migrations run in CI), secrets,
+    tokens, members, billing, zones, DNS and WAF.
+  - Put each new id into `wrangler.jsonc`, run `npx wrangler types`, and record what you created in the plan and in
+    PROGRESS.md "Commands for Ahmad" (marked done). Every call is logged for Ahmad.
+  - `wrangler` remote commands stay blocked in Bash. What still needs Ahmad (a Worker secret, a domain, Access, a
+    check by hand) is a `(manual)` slice.
 - **Files: use the Read, Grep, Edit and Write tools**, not the shell. The runner's guard keeps Bash to a short list
   of programs, run by bare name from the project folder: git, gh, npm, npx, `npx wrangler` (`types`, `dev` and
   `--local` commands), `curl` to `http://localhost`, and `cat`, `head`, `tail`, `wc`, `ls`, `echo`, `grep` (short
@@ -57,8 +80,10 @@ Follow `.claude/commands/plan-issue.md` with `$ARGUMENTS` = {{N}}, with these ov
 - **Existing plan.** If `docs/plans/{{N}}-*.md` already exists, do not start over. Read it and its review notes, and
   skip steps 3 and 4 unless parts are missing. Make sure the points below hold. Run the plan-reviewer again only if you
   change more than wording.
-- **Manual slices.** A slice that needs Ahmad is written `- [ ] <n>. (manual) ...`, so the build stage skips it. That
-  means remote commands, a deploy, a live URL, or a check by hand in a browser.
+- **Manual slices.** A slice that needs Ahmad is written `- [ ] <n>. (manual) ...`, so the build stage skips it:
+  Worker secrets, a domain, Cloudflare Access, a check by hand on the live site. Creating Cloudflare resources is
+  not manual: it is a normal slice done with the Cloudflare MCP server (see Remote resources above), and the deploy
+  is done by CI after the merge.
 - **Open questions.** Each open question in the plan becomes an Auto-decision with the option you recommend.
 - **Step 6: do not wait.** When the plan-reviewer says PLAN OK:
   - change the status line to `Status: approved (auto: plan-reviewer PLAN OK)`
@@ -92,8 +117,9 @@ Stage: SHIP. Plan: `{{PLAN_FILE}}`. Branch: `{{BRANCH}}`.
 Follow `.claude/commands/ship-issue.md` with `$ARGUMENTS` = {{N}}, with these overrides:
 
 - **Step 3.** Before `git add -A`, check `git status`: nothing from `.auto/`, and no secrets.
-- **Step 5.** End the commit message with `Closes #{{N}}` when no `(manual)` slice is left unticked. Otherwise end it
-  with `Part of #{{N}}`.
+- **Step 5.** End the commit message with `Closes #{{N}}`, also when `(manual)` slices are left: the pull request is
+  merged automatically once CI is green, and the manual steps go to Ahmad in the pull request and in PROGRESS.md
+  "Commands for Ahmad". The pull request body also starts with `Closes #{{N}}`.
 - **Step 6.** Fill in `.github/pull_request_template.md`. The "Auto-decisions to review" section takes the plan's
   Auto-decisions. The "Manual steps for Ahmad" section takes every unticked `(manual)` slice, with its commands from
   the plan. Push in the foreground with `git push -u origin {{BRANCH}}`, then open the pull request with
