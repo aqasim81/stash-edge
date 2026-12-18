@@ -996,8 +996,25 @@ const CF_PATH_BLOCKED = [
 	[/\/d1\/database\/[^/]*\/(query|raw|import|export|time_travel)/i, 'SQL on a remote D1 database (migrations run in CI)'],
 ];
 
+/** d1_studio refuses writes itself; the guard also allows only one read-only statement per query, as a second check. */
+function checkD1Studio(toolInput) {
+	const queries = [toolInput.sql, ...(Array.isArray(toolInput.steps) ? toolInput.steps.map((s) => s?.sql) : [])];
+	for (const sql of queries) {
+		if (sql === undefined) continue;
+		if (typeof sql !== 'string') throw new Blocked('d1_studio: sql must be text');
+		const one = sql.trim().replace(/;$/, '');
+		if (
+			one.includes(';') ||
+			/\b(insert|update|delete|replace|create|drop|alter|attach|detach|vacuum|reindex|upsert)\b/i.test(one) ||
+			!/^(select|values|explain|pragma\s+(table_info|table_list|index_list|foreign_key_list)\b)/i.test(one)
+		)
+			throw new Blocked('d1_studio: only one read-only statement (SELECT, VALUES, EXPLAIN, schema PRAGMA; no write keywords)');
+	}
+}
+
 /** Checks a Cloudflare MCP call (mcp__plugin_cloudflare_cloudflare__<name>). */
 function checkCloudflareTool(name, toolInput) {
+	if (name === 'd1_studio') return checkD1Studio(toolInput);
 	if (CF_READ_TOOLS.has(name)) return;
 	if (name !== 'execute') throw new Blocked(`Cloudflare MCP tool ${name} is not allowed in runner sessions`);
 	const code = toolInput.code;
@@ -1025,7 +1042,8 @@ function checkCloudflareTool(name, toolInput) {
 	if (!/^(\s*,\s*(query|body)\s*:\s*V)*\s*$/.test(top))
 		throw new Blocked('Cloudflare execute: only query and body may follow method and path');
 	const path = (dq ?? sq ?? tpl ?? '').replaceAll('${accountId}', 'ACCOUNT');
-	if (/\.\.|\/\/|%|\?|#/.test(path)) throw new Blocked(`Cloudflare execute: path ${path} is not a plain path`);
+	if (!/^[A-Za-z0-9_\-./]+$/.test(path) || /\.\.|\/\/|(^|\/)\.(\/|$)/.test(path))
+		throw new Blocked(`Cloudflare execute: path ${path} is not a plain path (letters, digits, - _ . / only; no . or .. segments)`);
 	for (const [re, why] of CF_PATH_BLOCKED) if (re.test(path)) throw new Blocked(`Cloudflare execute: ${why}`);
 	const account = /^\/accounts\/(ACCOUNT|[0-9a-f]{32})(\/.*)?$/.exec(path);
 	if (method === 'GET') {

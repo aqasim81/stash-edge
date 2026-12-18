@@ -294,16 +294,35 @@ main_protected() {
         2>/dev/null)" == true ]]
 }
 
-# Issue keys from the issue's "Depends on: [6b], [13]" sentence that are not closed yet. Fails (exit 1) when
-# GitHub cannot be read, so a gh error never looks like "no open dependencies".
+# GitHub logins whose issues the runner trusts: TRUSTED_AUTHORS, or the repository owner. The repository is
+# public, so anyone can open an issue; only these authors' issues are run, or count as dependencies.
+trusted_authors() {
+    if [[ -n "${TRUSTED_AUTHORS:-}" ]]; then echo "$TRUSTED_AUTHORS"; else gh repo view --json owner -q .owner.login; fi
+}
+
+# Whether issue <n> was opened by a trusted author.
+issue_trusted() {
+    local author
+    author="$(gh issue view "$1" --json author -q .author.login)" || return 1
+    [[ " $(trusted_authors) " == *" $author "* ]]
+}
+
+# Issue keys from the issue's "Depends on: [6b], [13]" sentence that are not closed yet. Each key must match exactly
+# one issue by a trusted author whose title starts with "[key] "; that issue's state counts. Fails (exit 1) when
+# GitHub cannot be read or a key is ambiguous, so neither looks like "no open dependencies".
 open_dependencies() {
-    local body keys key all
+    local body keys key all authors match
     body="$(gh issue view "$ISSUE" --json body -q .body)" || return 1
     keys="$(grep -io 'depends on:[^.]*' <<<"$body" | grep -o '\[[^]]*\]' | tr -d '[]' || true)"
     [[ -n "$keys" ]] || return 0
-    all="$(gh issue list --state all --limit 300 --json number,title,state -q '.[] | "\(.state) \(.title)"')" || return 1
+    authors="$(trusted_authors)" || return 1
+    all="$(gh issue list --state all --limit 300 --json number,title,state,author \
+        -q '.[] | "\(.author.login) \(.state) \(.title)"')" || return 1
     for key in $keys; do
-        grep -q "^CLOSED \[$key\] " <<<"$all" || echo "$key"
+        match="$(awk -v authors=" $authors " -v key="[$key] " \
+            'index(authors, " " $1 " ") && index(substr($0, length($1) + length($2) + 3), key) == 1 { print $2 }' <<<"$all")"
+        [[ "$(grep -c . <<<"$match")" -le 1 ]] || { echo "ambiguous: more than one trusted issue [$key]" >&2; return 1; }
+        [[ "$match" == CLOSED ]] || echo "$key"
     done
 }
 
@@ -322,7 +341,8 @@ preflight() {
         [[ -f "$tool" ]] || die "missing $tool"
     done
     gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
-    deps="$(open_dependencies)" || die "could not read issue #$ISSUE or the issue list from GitHub"
+    issue_trusted "$ISSUE" || die "issue #$ISSUE was not opened by a trusted author ($(trusted_authors)); the runner only runs those"
+    deps="$(open_dependencies)" || die "could not read issue #$ISSUE or the issue list from GitHub, or a dependency is ambiguous"
     [[ -z "$deps" ]] || die "issue #$ISSUE depends on issues that are still open: $deps"
     git fetch --quiet origin || die "git fetch origin failed"
     git cat-file -e origin/main:scripts/auto/guard.mjs 2>/dev/null \

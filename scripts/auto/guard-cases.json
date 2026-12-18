@@ -900,6 +900,71 @@
 			"input": {
 				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { a: 1 }, headers: { b: \"c\" } })"
 			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues/ /x`, body: {} })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/./tokens`, body: {} })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
+			"input": {
+				"code": "async () => cloudflare.request({ method: \"GET\", path: `/accounts/${accountId}/r2/buckets\t` })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "SELECT 1; DROP TABLE links"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "PRAGMA writable_schema = 1"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"steps": [
+					{
+						"title": "t",
+						"sql": "UPDATE links SET url = 1"
+					}
+				]
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "WITH t AS (SELECT 1) DELETE FROM links"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "WITH t AS (SELECT 1) UPDATE links SET url=1"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "SELECT * FROM links WHERE 1; INSERT INTO links VALUES (1)"
+			}
 		}
 	],
 	"allowTools": [
@@ -1051,6 +1116,19 @@
 			"tool": "mcp__plugin_cloudflare_cloudflare__execute",
 			"input": {
 				"code": "async () => cloudflare.request({ method: \"POST\", path: `/accounts/${accountId}/queues`, body: { queue_name: \"q\", settings: { delivery_delay: 0, tags: [\"a}b\"] } } })"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x"
+			}
+		},
+		{
+			"tool": "mcp__plugin_cloudflare_cloudflare__d1_studio",
+			"input": {
+				"database_id": "x",
+				"sql": "PRAGMA table_info(links);"
 			}
 		}
 	]

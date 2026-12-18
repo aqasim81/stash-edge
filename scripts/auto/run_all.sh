@@ -24,6 +24,7 @@
 #   DRY_RUN=1                  print the queue order with each issue's state and open dependencies, change nothing
 #   INCLUDE="12 17 11"         keys to add at the end of the order
 #   MAX_ISSUES=<n>             run at most n issues
+#   TRUSTED_AUTHORS="a b"      GitHub logins, separated by spaces, whose issues run (default: the repository owner)
 #   MERGE_TIMEOUT_SECONDS (1800), MERGE_POLL_SECONDS (30)
 #   FAKE_RUN_ISSUE=<cmd>       use a stub instead of run_issue.sh (scripts/auto/selftest.sh)
 
@@ -69,14 +70,27 @@ record() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$QUEUE_FILE"
 }
 
-# Open issues as "<number> <title>" lines.
+# Open issues by trusted authors (TRUSTED_AUTHORS, or the repository owner) as "<number> <title>" lines. The
+# repository is public: issues by anyone else are never run.
 open_issues() {
-    gh issue list --state open --limit 200 --json number,title -q '.[] | "\(.number) \(.title)"'
+    local authors
+    authors="$(trusted_authors)" || return 1
+    gh issue list --state open --limit 200 --json number,title,author -q '.[] | "\(.author.login) \(.number) \(.title)"' \
+        | awk -v authors=" $authors " 'index(authors, " " $1 " ") { sub(/^[^ ]+ /, ""); print }'
 }
 
-# issue_for <key> <open issue lines>: the open issue number whose title starts with [key], if any.
+# GitHub logins whose issues the queue trusts.
+trusted_authors() {
+    if [[ -n "${TRUSTED_AUTHORS:-}" ]]; then echo "$TRUSTED_AUTHORS"; else gh repo view --json owner -q .owner.login; fi
+}
+
+# issue_for <key> <open issue lines>: the open issue number whose title starts with "[key] ", if any. Two matches
+# stop the queue rather than guess.
 issue_for() {
-    grep -F " [$1] " <<<"$2" | head -1 | cut -d' ' -f1 || true
+    local match
+    match="$(awk -v key="[$1] " 'index(substr($0, length($1) + 2), key) == 1 { print $1 }' <<<"$2")"
+    [[ "$(grep -c . <<<"$match")" -le 1 ]] || die "more than one open issue is titled [$1]: $(tr '\n' ' ' <<<"$match")"
+    echo "$match"
 }
 
 # The next issue to run: the first key in ORDER with an open issue whose dependencies are all closed.
@@ -84,7 +98,7 @@ next_issue() {
     local open key n deps
     open="$(open_issues)" || die "gh issue list failed"
     for key in $ORDER; do
-        n="$(issue_for "$key" "$open")"
+        n="$(issue_for "$key" "$open")" || exit 1
         [[ -n "$n" ]] || continue
         deps="$("$RUN_ISSUE" deps "$n")" || die "could not read the dependencies of #$n"
         if [[ -z "$deps" ]]; then
@@ -123,6 +137,12 @@ for (const raw of require("fs").readFileSync(file, "utf8").split("\n")) {
 }' "$AUDIT_LOG" "$1"
 }
 
+# strip_section <heading> <text>: the text without the "## <heading>" section (up to the next "## " heading). The
+# runner's own sections are always rewritten from its own data, so text a session wrote under them never counts.
+strip_section() {
+    awk -v h="## $1" '{ line = $0; sub(/\r$/, "", line); sub(/[ \t]+$/, "", line) } line == h { skip = 1; next } skip && /^## / { skip = 0 } !skip' <<<"$2"
+}
+
 # Before auto-merge: the pull request body must close the issue, and it lists the run's Cloudflare changes.
 prepare_pr() {
     local n="$1" branch="$2" body changes gate
@@ -132,9 +152,12 @@ prepare_pr() {
 
 $body"
     fi
+    git fetch --quiet origin main || die "#$n: git fetch origin failed"
     gate="$(git diff --name-only origin/main...HEAD -- package.json eslint.config.mjs vitest.config.mts tsconfig.json \
-        test/tsconfig.json .prettierrc .prettierignore 2>/dev/null | tr '\n' ' ')"
-    if [[ -n "$gate" ]] && ! grep -q '^## Check and test setup changed' <<<"$body"; then
+        test/tsconfig.json .prettierrc .prettierignore | tr '\n' ' ')" || die "#$n: git diff against origin/main failed"
+    body="$(strip_section 'Check and test setup changed' "$body")"
+    body="$(strip_section 'Cloudflare changes made by the run' "$body")"
+    if [[ -n "$gate" ]]; then
         body="$body
 
 ## Check and test setup changed
@@ -142,7 +165,7 @@ $body"
 This run changed files that decide what CI checks: \`$gate\`. Review them; the pull request was merged automatically."
     fi
     changes="$(cloudflare_changes "$n")"
-    if [[ -n "$changes" ]] && ! grep -q '^## Cloudflare changes made by the run' <<<"$body"; then
+    if [[ -n "$changes" ]]; then
         body="$body
 
 ## Cloudflare changes made by the run
@@ -236,7 +259,7 @@ cmd_plan() {
     local open key n deps
     open="$(open_issues)" || die "gh issue list failed"
     for key in $ORDER; do
-        n="$(issue_for "$key" "$open")"
+        n="$(issue_for "$key" "$open")" || exit 1
         if [[ -z "$n" ]]; then
             printf '  [%s]  closed\n' "$key"
             continue
@@ -271,7 +294,7 @@ cmd_run() {
             log "resuming #$n on $(git branch --show-current)"
         else
             sync_main
-            n="$(next_issue)"
+            n="$(next_issue)" || exit 1
         fi
         if [[ -z "$n" ]]; then
             log "no open issue is ready (all done, or the rest wait for something); ran $count issue(s)"

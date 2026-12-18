@@ -72,11 +72,12 @@ make_queue_sandbox() {
 branch_issue() { sed -E 's#^feat/([0-9]+)-.*#\1#' <<<"$1"; }
 case "$1 $2" in
     "auth status") exit 0 ;;
+    "repo view") echo owner ;;
     "api repos/{owner}/{repo}") echo "${FAKE_AUTOMERGE:-true}" ;;
     "issue list")
         for f in "$QSTATE"/title-*; do
             n="${f##*-}"
-            [[ -f "$QSTATE/closed-$n" ]] || echo "$n $(cat "$f")"
+            [[ -f "$QSTATE/closed-$n" ]] || echo "$(cat "$QSTATE/author-$n" 2>/dev/null || echo owner) $n $(cat "$f")"
         done ;;
     "issue view") [[ -f "$QSTATE/closed-$3" ]] && echo CLOSED || echo OPEN ;;
     "pr view")
@@ -121,6 +122,12 @@ expect_queue() {
     make_queue_sandbox
     local out got did
     # RESUME_SETUP=1: a queue stopped in #2's build: #1 closed, HEAD on feat/2-x with uncommitted work.
+    # SPOOF=1: a stranger opened "[6c] evil" (#9), newest first; it must never run.
+    if [[ "$envs" == *SPOOF=1* ]]; then
+        printf '[6c] evil\n' >"$QSTATE/title-9" && echo stranger >"$QSTATE/author-9"
+    fi
+    # DUPLICATE=1: two trusted open issues titled [6b].
+    [[ "$envs" != *DUPLICATE=1* ]] || printf '[6b] again\n' >"$QSTATE/title-8"
     if [[ "$envs" == *RESUME_SETUP=1* ]]; then
         touch "$QSTATE/closed-1"
         git -C "$SANDBOX_REPO" switch -q -c feat/2-x
@@ -153,6 +160,8 @@ test_queue() {
     expect_queue "a pull request that is never merged stops" 1 "#1: not merged after 2s" "1" "FAKE_MERGE=never"
     expect_queue "auto-merge off for the repository refuses to start" 1 "auto-merge is off" "" "FAKE_AUTOMERGE=false"
     expect_queue "a rerun after a stop in a build resumes that issue first" 0 "resuming #2 on feat/2-x" "2 3 4" "RESUME_SETUP=1"
+    expect_queue "an issue by a stranger with a known key is never run" 0 "no open issue is ready" "1 2 3 4" "SPOOF=1"
+    expect_queue "two trusted issues with the same key stop the queue" 1 "more than one open issue is titled \[6b\]" "" "DUPLICATE=1"
     expect_queue "DRY_RUN prints the order and runs nothing" 0 "\[6c\]  #2  waits for 1" "" "DRY_RUN=1"
 }
 
@@ -178,7 +187,8 @@ make_sandbox() {
 #!/usr/bin/env bash
 case "$1 $2" in
     "auth status") exit 0 ;;
-    "issue view") echo '{"body":"Spec: x.","title":"[t] test","state":"OPEN"}' ;;
+    "issue view") [[ "$*" == *author* ]] && echo owner || echo '{"body":"Spec: x.","title":"[t] test","state":"OPEN"}' ;;
+    "repo view") echo owner ;;
     "issue list") echo '[]' ;;
     "pr view")
         [[ -f .auto/.pr ]] || exit 1
