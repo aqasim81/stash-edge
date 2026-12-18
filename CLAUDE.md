@@ -33,7 +33,8 @@ green gate after each session. When the gate is red, a FIX session gets the outp
 request; Ahmad does the manual steps, tries the preview and merges. Commands: `status`, `pause`, `resume`, `stop`;
 details in the script's header. Self-test: `scripts/auto/selftest.sh`.
 
-Prerequisite: branch protection on `main` (pull request required, no force-push, no deletion, enforced for admins).
+Prerequisite: branch protection on `main` (pull request required, required status check `check` from
+`.github/workflows/ci.yml`, no force-push, no deletion, enforced for admins).
 The runner refuses to start without it, because the guard is a seat belt, not a sandbox.
 
 In an automated run (and only there):
@@ -42,6 +43,9 @@ In an automated run (and only there):
   says `Status: approved (auto: plan-reviewer PLAN OK)`.
 - **Auto-decisions:** where a command says to ask Ahmad, take the recommended option and record it under
   `## Auto-decisions` in the plan. The pull request lists them for Ahmad to review.
+- **CI:** after ship and review the runner waits for the pull request's required check `check`
+  (`.github/workflows/ci.yml`); when it is red, a FIX session gets its log. A run is done only when CI is green.
+  Sessions cannot change `.github/`.
 - **BLOCKED:** a decision that cannot be undone, or that changes PRD.md or the issue's scope, stops the run. The
   session ends its final message with `BLOCKED: <reason>`.
 - **Manual slices:** work that needs Ahmad (remote commands, deploy, live URL, checks by hand) is a slice written

@@ -110,7 +110,7 @@ const SECRET_RE = /\.dev\.vars|\.git-credentials|\.config\/gh(?![\w-])|\.ssh(?![
 /** Shell words that may come before a command in a segment. */
 const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'time', 'nohup']);
 /** Paths (relative to the repository) that sessions must not write, and that globs must not reach. */
-const PROTECTED_PATHS = ['.git', '.claude', 'scripts/auto', '.auto', '.dev.vars'].map((p) => p.split('/'));
+const PROTECTED_PATHS = ['.git', '.github', '.claude', 'scripts/auto', '.auto', '.dev.vars'].map((p) => p.split('/'));
 /** Secret paths, as glob targets: no program may glob its way to them. */
 const SECRET_PATHS = ['.dev.vars', '.git-credentials', '.ssh', '.config/gh', '.npmrc', '.netrc', '.wrangler/config'].map((p) =>
 	p.split('/'),
@@ -119,6 +119,7 @@ const SECRET_PATHS = ['.dev.vars', '.git-credentials', '.ssh', '.config/gh', '.n
 const PROTECTED_RE = [
 	[/\.git(?![\w-])/, '.git (config, hooks, refs)'],
 	[/\.claude(?![\w-])/, 'the Claude settings, hooks and commands'],
+	[/\.github(?![\w-])/, 'the GitHub workflows (.github), which run with deploy secrets'],
 	[/scripts\/auto(?![\w-])/, 'the runner (scripts/auto)'],
 	[/(^|[^\w-])\.auto(?![\w-])/, "the runner's state (.auto)"],
 	[/runner-guard\./, "the runner's guard copy"],

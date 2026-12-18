@@ -154,11 +154,13 @@ one outside service per step, every step safe to repeat, and step return values 
 - Run only against my own preview deployment, with Turnstile test keys.
 - Results in `docs/load-report.md`. Targets: p95 under 300 ms for `GET /api/links`, no 5xx errors.
 
-### 6.11 Delivery (Workers Builds)
+### 6.11 Delivery (GitHub Actions)
 
-- The repo is on GitHub and connected to Workers Builds. A push to `main` runs the checks and tests, then deploys.
-- Other branches get their own preview URL.
-- Build command: `npm ci && npm run check && npx vitest run`.
+- The repo is on GitHub. GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci && npm run check && npx vitest run`
+  on every pull request and every push to `main`; this `check` job is a required status check of `main`.
+- After `check` passes on `main`, the `deploy` job applies the D1 migrations remotely, then runs `wrangler deploy`. Its
+  Cloudflare API token lives in the GitHub Environment `production`, which only `main` may use.
+- Each pull request gets its own preview URL (Workers Previews), deployed from GitHub Actions with staging resources.
 - Two Wrangler environments, `staging` and `production`, each declaring its own bindings and resources
   (bindings are not inherited between environments). Previews and `staging` never touch production data.
 
@@ -216,7 +218,7 @@ queries by embedding, vector search, D1 lookup and generation.
 | 15  | Cron Triggers + Email | `EMAIL`              | daily digest                                              |
 | 16  | Agents SDK            | `STASH_AGENT`        | chat agent, live status push, remote MCP server           |
 | 17  | Analytics Engine      | `METRICS`            | per-link processing metrics                               |
-| 18  | Workers Builds        |                      | CI/CD from GitHub, preview URL per branch                 |
+| 18  | Workers Previews      |                      | preview URL per pull request (CI/CD on GitHub Actions)    |
 | 19  | WAF                   |                      | edge rules in front of the Worker                         |
 | 20  | Workers Observability |                      | Logs, Traces and Issues                                   |
 | +   | Cloudflare Access     |                      | only the owner can open the app                           |
@@ -289,7 +291,7 @@ CREATE INDEX links_created ON links (created_at DESC);
 - [ ] 10. Durable Objects: one object per owner with hibernatable WebSockets and RPC notify, so the list updates live.
 - [ ] 11. Cron Triggers + Email: every morning, email a digest of the links saved in the last 24 hours.
 - [ ] 12. Deploy + Access: real Turnstile keys, create the resources remotely, deploy, and lock the app with Cloudflare Access.
-- [ ] 13. Delivery: GitHub repo, Workers Builds, preview URLs, staging and production environments, README.
+- [ ] 13. Delivery: preview URLs (Workers Previews), staging and production environments, README.
 - [ ] 14. Agents SDK: StashAgent chat with RAG and Guardrails, plus live status (builds on 9 and 10).
 - [ ] 14b. Remote MCP server at `/mcp` with `search_links`, `get_link`, `save_link`.
 - [ ] 15. Analytics Engine: a data point per processed link and `GET /api/stats`.

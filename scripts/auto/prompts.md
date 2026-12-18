@@ -119,8 +119,10 @@ Stage: REVIEW. The pull request for #{{N}} exists. Branch: `{{BRANCH}}`. Plan: `
 
 ## FIX
 
-Stage: FIX, round {{ROUND}} of {{MAX}}. The runner's green gate (`npm run check && npm test -- --run`) failed after the
-{{STAGE}} stage. Plan: `{{PLAN_FILE}}`.
+Stage: FIX, round {{ROUND}} of {{MAX}}. A check failed after the {{STAGE}} stage: {{SOURCE}}. Plan: `{{PLAN_FILE}}`.
+
+- A failure from CI on GitHub runs in a clean machine (`npm ci`, Node 24): look for what differs from this machine,
+  such as a file that is not committed, a missing dependency in package.json, or a test that depends on local state.
 
 - Find and fix the cause. Change a test only if the test contradicts the plan or the issue.
 - Record what was wrong and the fix in the plan's notes. If it was a real AI mistake, also add it to AI_NOTES.md.
@@ -133,7 +135,7 @@ Stage: FIX, round {{ROUND}} of {{MAX}}. The runner's green gate (`npm run check 
   4. Commit `fix: green gate for #{{N}}`.
   5. Push with `git push -u origin {{BRANCH}}`.
 
-Gate output (last lines):
+Failure output (last lines):
 
 ```
 {{GATE_OUTPUT}}
