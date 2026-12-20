@@ -32,7 +32,8 @@ export default {
 	},
 	/**
 	 * Starts one `ProcessLink` Workflow per message (id = linkId) with a single `createBatch` call. A message whose
-	 * instance exists already is acked; one with another error is retried. If the call throws, the batch is retried later.
+	 * instance exists already is acked; one with another error is retried with a backoff.
+	 * If the call throws, the whole batch is retried with a backoff.
 	 */
 	async queue(batch, env): Promise<void> {
 		const instances = batch.messages.map(({ body: { linkId, url } }) => ({ id: linkId, params: { linkId, url } }));
@@ -50,8 +51,9 @@ export default {
 		batch.messages.forEach((message, i) => {
 			const err = failed.get(i);
 			if (err) {
-				log('error', 'workflow_create_failed', { linkId: message.body.linkId, code: err.code, error: err.message });
-				message.retry();
+				const delaySeconds = retryDelaySeconds(message.attempts);
+				log('error', 'workflow_create_failed', { linkId: message.body.linkId, code: err.code, error: err.message, delaySeconds });
+				message.retry({ delaySeconds });
 			} else {
 				message.ack();
 			}
@@ -62,7 +64,7 @@ export default {
 /** `createBatch` error codes for an instance that already exists (10405) or appears earlier in the batch (10415). */
 const ALREADY_STARTED = new Set([10405, 10415]);
 
-/** Delay before a failed batch is delivered again: 30 s × 2^(attempts − 1), at most 300 s. */
+/** Delay before a failed batch or message is delivered again: 30 s × 2^(attempts − 1), at most 300 s. */
 function retryDelaySeconds(attempts: number): number {
 	return Math.min(30 * 2 ** Math.max(attempts - 1, 0), 300);
 }

@@ -145,8 +145,12 @@ describe('queue consumer', () => {
 		const spies = spyOnConsole();
 		const fake = fakeWorkflow({ created: [], errors: [{ index: 0, id: 'fake-a', code: 10001, message: 'internal error' }] });
 
-		const result = await runQueue(makeBatch(twoMessages, 'odd-code'), envWith(fake.binding));
+		const batch = makeBatch(twoMessages, 'odd-code', 2);
+		const retry = vi.spyOn(batch.messages[0], 'retry');
 
+		const result = await runQueue(batch, envWith(fake.binding));
+
+		expect(retry).toHaveBeenCalledWith({ delaySeconds: 60 });
 		expect(result.retryMessages).toEqual([{ msgId: 'odd-code-0' }]);
 		expect(result.explicitAcks).toEqual(['odd-code-1']);
 		expect(result.retryBatch.retry).toBe(false);
