@@ -242,6 +242,10 @@ the pull request. A decision marked OPEN stopped the run.
    `delivery_failed: <error>` for a thrown `createBatch`. Alternative: only the code.
 10. **Build: `link_requeued` is logged before the queue send**, so a failed re-send logs `link_requeued` and then
     `queue_send_failed` (the row goes back to `failed`). Alternative: log it only after a successful send.
+11. **Review: the code-review nit "re-save of a `failed` URL has no cool-down or attempt cap" is not fixed here.**
+    Why: each save already needs a Turnstile token and is held to 20/min per IP, a new unique URL costs the same work,
+    and a cool-down changes the re-save behaviour the issue asks for (needs a product decision). Alternative: a
+    cool-down or attempt cap in `requeueFailedLink` now. Listed in the pull request's Follow-ups.
 
 ## Review notes
 
