@@ -279,9 +279,9 @@ the pull request. A decision marked OPEN stopped the run.
     `64:ff9b::/96` are decided by their IPv4 address. IPv4 also blocks `192.0.0.0/24` and the documentation ranges.
     Alternative: the blocklist of named IPv6 ranges, which let transition prefixes carry a private IPv4. The plugin's
     other point, a DNS lookup before each hop, stays as Auto-decision 1.
-15. **Ship: `test/zz-probe.test.ts` is listed in `.gitignore`** so the untracked probe leftover does not count as an
-    uncommitted change (the runner guard blocks `rm` and `git clean`). Ahmad: `rm test/zz-probe.test.ts` and remove
-    the line from `.gitignore`. Alternative: commit the skipped placeholder test.
+15. **Ship: the probe leftover `test/zz-probe.test.ts`** was first hidden through `.gitignore`, which stopped the run
+    (a commit outside the allowed paths). Fixed by hand on 2026-12-20: the file is deleted and `.gitignore` is back to
+    `main`'s version. The guard now lets sessions `rm` one file under src/, test/, public/ or docs/.
 
 ## Build notes
 
@@ -292,8 +292,8 @@ the pull request. A decision marked OPEN stopped the run.
   spy sees `log()` calls inside Workflow steps, so the D1-row fallback was not needed either.
 - Slice 6 checked with `npx wrangler dev`: `/app.js` and `/reply.js` answer 200 `text/javascript`, and `/` contains
   `src="/app.js"`.
-- `test/zz-probe.test.ts` is an untracked, skipped leftover from the test-writer's probe; the runner guard blocks `rm`.
-  It is not committed. Ahmad: delete it (`rm test/zz-probe.test.ts`).
+- `test/zz-probe.test.ts`, an untracked leftover from the test-writer's probe, was deleted by hand (see
+  Auto-decision 15).
 - The `uncaught exception ... page unreachable` lines in the test output come from miniflare when a test mocks a step
   error with `mockStepError`; all tests pass.
 
