@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest';
+import { QUEUE_MAX_RETRIES } from '../src/link-status';
+import packageText from '../package.json?raw';
+import wranglerText from '../wrangler.jsonc?raw';
+import { parseJsonc } from './jsonc';
+
+/** A D1 binding entry. */
+type D1Entry = { binding: string; database_name?: string; database_id?: string; migrations_dir?: string };
+/** A queue producer entry. */
+type Producer = { binding: string; queue?: string };
+/** A queue consumer entry. */
+type Consumer = { queue: string; dead_letter_queue?: string; max_retries?: number; max_batch_size?: number; max_batch_timeout?: number };
+/** A Workflow binding entry. */
+type WorkflowEntry = { binding: string; name?: string; class_name?: string };
+/** A rate limiter binding entry. */
+type RateLimitEntry = { name: string; namespace_id?: string; simple?: unknown };
+
+/** The bindings this app declares, at the top level, in an environment or in a previews block. */
+type Bindings = {
+	d1_databases?: D1Entry[];
+	queues?: { producers?: Producer[]; consumers?: Consumer[] };
+	workflows?: WorkflowEntry[];
+	ratelimits?: RateLimitEntry[];
+};
+
+/** An environment: its own Worker name, bindings and (staging only) a previews block. */
+type Environment = Bindings & { name?: string; previews?: Bindings };
+
+/** The parts of `wrangler.jsonc` these tests read. */
+type WranglerConfig = Bindings & { name?: string; env?: { production?: Environment; staging?: Environment } };
+
+/** The production D1 id (the live database). */
+const PROD_DB_ID = '596503a5-2c20-4867-a2e3-7afa6a5982ee';
+
+/** Every production id or name; none may appear as a value in a staging previews block. */
+const PROD_VALUES = [PROD_DB_ID, 'my-stash', 'stash-links', 'stash-links-dlq', 'process-link', '1001', 'stash-edge'];
+
+const config = parseJsonc<WranglerConfig>(wranglerText);
+const production = config.env?.production;
+const staging = config.env?.staging;
+
+/** Returns the D1 entry bound as `DB`. */
+function db(b: Bindings | undefined): D1Entry | undefined {
+	return b?.d1_databases?.find((d) => d.binding === 'DB');
+}
+
+/** Returns the producer bound as `LINKS_QUEUE`. */
+function producer(b: Bindings | undefined): Producer | undefined {
+	return b?.queues?.producers?.find((p) => p.binding === 'LINKS_QUEUE');
+}
+
+/** Returns the consumer of the queue `LINKS_QUEUE` sends to. */
+function consumer(b: Bindings | undefined): Consumer | undefined {
+	const queue = producer(b)?.queue;
+	return b?.queues?.consumers?.find((c) => c.queue === queue);
+}
+
+/** Returns the Workflow bound as `PROCESS_LINK`. */
+function workflow(b: Bindings | undefined): WorkflowEntry | undefined {
+	return b?.workflows?.find((w) => w.binding === 'PROCESS_LINK');
+}
+
+/** Returns the rate limiter bound as `SAVE_LIMITER`. */
+function limiter(b: Bindings | undefined): RateLimitEntry | undefined {
+	return b?.ratelimits?.find((r) => r.name === 'SAVE_LIMITER');
+}
+
+/** Lists the binding names declared in a block, sorted. */
+function bindingNames(b: Bindings | undefined): string[] {
+	return [
+		...(b?.d1_databases ?? []).map((d) => d.binding),
+		...(b?.queues?.producers ?? []).map((p) => p.binding),
+		...(b?.workflows ?? []).map((w) => w.binding),
+		...(b?.ratelimits ?? []).map((r) => r.name),
+	].sort();
+}
+
+/** Collects every string or number value in a JSON value, at any depth, as strings. */
+function leafValues(value: unknown): string[] {
+	if (typeof value === 'string' || typeof value === 'number') return [String(value)];
+	if (Array.isArray(value)) return value.flatMap(leafValues);
+	if (value && typeof value === 'object') return Object.values(value).flatMap(leafValues);
+	return [];
+}
+
+describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
+	const expected = ['DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'SAVE_LIMITER'];
+
+	it('the top level declares DB, LINKS_QUEUE, PROCESS_LINK and SAVE_LIMITER', () => {
+		expect(bindingNames(config)).toEqual(expected);
+	});
+
+	for (const [label, getEnv] of [
+		['production', () => production],
+		['staging', () => staging],
+	] as const) {
+		it(`env.${label} declares d1_databases, queues.producers, queues.consumers, workflows and ratelimits`, () => {
+			const e = getEnv();
+			expect(e, `env.${label} is missing`).toBeDefined();
+			expect(e?.d1_databases?.length).toBeGreaterThan(0);
+			expect(e?.queues?.producers?.length).toBeGreaterThan(0);
+			expect(e?.queues?.consumers?.length).toBeGreaterThan(0);
+			expect(e?.workflows?.length).toBeGreaterThan(0);
+			expect(e?.ratelimits?.length).toBeGreaterThan(0);
+		});
+
+		it(`env.${label} uses the same binding names as the top level`, () => {
+			expect(bindingNames(getEnv())).toEqual(expected);
+		});
+	}
+});
+
+describe('wrangler.jsonc environments: staging has its own resources', () => {
+	it('staging DB is my-stash-staging with its own, non-empty database_id', () => {
+		const d = db(staging);
+		expect(d?.database_name).toBe('my-stash-staging');
+		expect(typeof d?.database_id).toBe('string');
+		expect(d?.database_id?.trim()).not.toBe('');
+		expect(d?.database_id).not.toBe(PROD_DB_ID);
+	});
+
+	it('staging DB keeps migrations_dir, so CI can apply migrations with --env staging', () => {
+		expect(db(staging)?.migrations_dir).toBe('migrations');
+	});
+
+	it('staging uses queue stash-links-staging, DLQ stash-links-staging-dlq, Workflow process-link-staging and limiter 1002', () => {
+		expect(producer(staging)?.queue).toBe('stash-links-staging');
+		expect(consumer(staging)?.queue).toBe('stash-links-staging');
+		expect(consumer(staging)?.dead_letter_queue).toBe('stash-links-staging-dlq');
+		expect(workflow(staging)?.name).toBe('process-link-staging');
+		expect(workflow(staging)?.class_name).toBe('ProcessLink');
+		expect(limiter(staging)?.namespace_id).toBe('1002');
+	});
+
+	it('staging and production differ in every resource id and name', () => {
+		expect(staging).toBeDefined();
+		expect(production).toBeDefined();
+		expect(db(staging)?.database_id).not.toBe(db(production)?.database_id);
+		expect(db(staging)?.database_name).not.toBe(db(production)?.database_name);
+		expect(producer(staging)?.queue).not.toBe(producer(production)?.queue);
+		expect(consumer(staging)?.queue).not.toBe(consumer(production)?.queue);
+		expect(consumer(staging)?.dead_letter_queue).not.toBe(consumer(production)?.dead_letter_queue);
+		expect(workflow(staging)?.name).not.toBe(workflow(production)?.name);
+		expect(limiter(staging)?.namespace_id).not.toBe(limiter(production)?.namespace_id);
+	});
+});
+
+describe('wrangler.jsonc environments: production keeps the live Worker', () => {
+	it('env.production.name is stash-edge and env.staging.name is stash-edge-staging', () => {
+		expect(production?.name).toBe('stash-edge');
+		expect(staging?.name).toBe('stash-edge-staging');
+	});
+
+	it('production bindings equal the top level (a bare deploy changes nothing)', () => {
+		expect(production).toBeDefined();
+		expect(production?.d1_databases).toEqual(config.d1_databases);
+		expect(production?.queues).toEqual(config.queues);
+		expect(production?.workflows).toEqual(config.workflows);
+		expect(production?.ratelimits).toEqual(config.ratelimits);
+	});
+
+	it('production uses my-stash, stash-links, process-link and limiter 1001', () => {
+		expect(db(production)?.database_id).toBe(PROD_DB_ID);
+		expect(db(production)?.database_name).toBe('my-stash');
+		expect(producer(production)?.queue).toBe('stash-links');
+		expect(workflow(production)?.name).toBe('process-link');
+		expect(limiter(production)?.namespace_id).toBe('1001');
+	});
+});
+
+describe('wrangler.jsonc environments: both consumers have a DLQ and QUEUE_MAX_RETRIES retries', () => {
+	it('production consumer sends to stash-links-dlq after QUEUE_MAX_RETRIES retries', () => {
+		const c = consumer(production);
+		expect(c).toBeDefined();
+		expect(c?.dead_letter_queue).toBe('stash-links-dlq');
+		expect(c?.max_retries).toBe(QUEUE_MAX_RETRIES);
+	});
+
+	it('staging consumer sends to stash-links-staging-dlq after QUEUE_MAX_RETRIES retries', () => {
+		const c = consumer(staging);
+		expect(c).toBeDefined();
+		expect(c?.dead_letter_queue).toBe('stash-links-staging-dlq');
+		expect(c?.max_retries).toBe(QUEUE_MAX_RETRIES);
+	});
+
+	it('staging consumer has the same batch settings as production', () => {
+		expect(consumer(staging)).toBeDefined();
+		expect(consumer(staging)?.max_batch_size).toBe(consumer(production)?.max_batch_size);
+		expect(consumer(staging)?.max_batch_timeout).toBe(consumer(production)?.max_batch_timeout);
+	});
+});
+
+describe('wrangler.jsonc environments: previews use the staging resources', () => {
+	const previews = staging?.previews;
+
+	it('env.staging.previews exists', () => {
+		expect(previews).toBeDefined();
+	});
+
+	it('previews bind DB to my-stash-staging with the staging id', () => {
+		expect(db(previews)?.database_name).toBe('my-stash-staging');
+		expect(db(previews)?.database_id).toBe(db(staging)?.database_id);
+		expect(db(previews)?.database_id).not.toBe(PROD_DB_ID);
+	});
+
+	it('previews bind LINKS_QUEUE as a producer of stash-links-staging and declare no consumers', () => {
+		expect(producer(previews)?.queue).toBe('stash-links-staging');
+		expect(previews?.queues?.consumers ?? []).toEqual([]);
+	});
+
+	it('previews bind SAVE_LIMITER to 1002 and PROCESS_LINK to process-link-staging', () => {
+		expect(limiter(previews)?.namespace_id).toBe('1002');
+		expect(workflow(previews)?.name).toBe('process-link-staging');
+	});
+
+	it('no value anywhere in previews equals a production id or name', () => {
+		expect(previews).toBeDefined();
+		const values = leafValues(previews);
+		for (const prod of PROD_VALUES) expect(values, `previews contains the production value ${prod}`).not.toContain(prod);
+	});
+});
+
+describe('package.json: a hand deploy goes to production', () => {
+	it('scripts.deploy is wrangler deploy --env production', () => {
+		const pkg = JSON.parse(packageText) as { scripts?: Record<string, string> };
+		expect(pkg.scripts?.deploy).toBe('wrangler deploy --env production');
+	});
+});
