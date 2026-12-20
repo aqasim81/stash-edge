@@ -1,3 +1,4 @@
+/** Checks a Turnstile token with siteverify; a missing or empty token fails without a call. */
 export async function verifyTurnstile(token: unknown, secret: string, ip: string | null): Promise<boolean> {
 	if (typeof token !== 'string' || !token) return false;
 

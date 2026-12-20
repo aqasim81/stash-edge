@@ -18,8 +18,8 @@ each with a real job, following Cloudflare's reference architectures and best pr
 | #     | Milestone                                                           | Status   | Phase                |
 | ----- | ------------------------------------------------------------------- | -------- | -------------------- |
 | 1-6   | Setup, Worker, D1, Turnstile, Rate Limiting, Queues, Workflows      | done     |                      |
-| 6b    | Safety net: tests for 1 to 6, first commit, first deploy            | NEXT     | 1 Foundation         |
-| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs | to do    | 1 Foundation         |
+| 6b    | Safety net: tests for 1 to 6, first commit, first deploy            | done     | 1 Foundation         |
+| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs | NEXT     | 1 Foundation         |
 | 13    | Delivery: previews (Workers Previews), staging + production         | to do    | 1 Foundation         |
 | 7     | Browser Run + R2                                                    | to do    | 2 Content + AI       |
 | 8     | Workers AI + AI Gateway                                             | to do    | 2 Content + AI       |
@@ -48,22 +48,23 @@ they carry the delivery, AI, search and quality story.
 
 Remote commands Claude must not run. Claude adds them here; I run them.
 
-| Milestone | Command                                                                                                                                                                                                                                                                                | Done |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| CI/CD     | Cloudflare dashboard → My Profile → API Tokens → Create Token → Custom token: Account › Workers Scripts › Edit, Account › D1 › Edit, Account › Queues › Edit, limited to your account. Store it only as a secret of the Environment `production` (below), never as a repository secret |      |
-| CI/CD     | `gh secret set CLOUDFLARE_API_TOKEN --env production` (paste the token)                                                                                                                                                                                                                |      |
-| CI/CD     | `gh secret set CLOUDFLARE_ACCOUNT_ID --env production` (the account id from `npx wrangler whoami`)                                                                                                                                                                                     |      |
-| Queue     | Sign in the Cloudflare MCP server again with the products the issues need: in an interactive `claude` session run `/mcp`, choose the Cloudflare plugin, re-authenticate, and allow (read and edit) Workers, D1, Queues, R2, KV, Vectorize, AI Gateway and Workers AI                   |      |
-| Queue     | Then `caffeinate -i scripts/auto/run_all.sh` (Claude turns on repository auto-merge after the queue's pull request is merged)                                                                                                                                                          |      |
-| CI/CD     | After 6b's remote resources exist (6b's commands): `gh variable set DEPLOY_ENABLED --body true`; from then on every push to `main` deploys. Until then the `deploy` job is skipped                                                                                                     |      |
-| 6b        | Remote D1 `my-stash` and queue `stash-links`: checked or created by the 6b build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here)                                                                                                           |      |
-| 6b        | Before 6b's pull request merges: the CI/CD secrets above and `gh variable set DEPLOY_ENABLED --body true`, so the merge runs the `deploy` job (migrations, then deploy). If it is set later, the first deploy happens on the next push to `main`                                       |      |
-| 6b        | After the first deploy: `npx wrangler secret put TURNSTILE_SECRET`, paste the always-pass test secret `1x0000000000000000000000000000000AA` (real keys in milestone 12). Save returns 403 until this is done                                                                           |      |
-| 6b        | Open the live URL, save a link and check it reaches `done`. If README.md has no live URL yet, add it there and in the 6b section below                                                                                                                                                 |      |
+| Milestone | Command                                                                                                                                                                                                                                                                                | Done                                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| CI/CD     | Cloudflare dashboard → My Profile → API Tokens → Create Token → Custom token: Account › Workers Scripts › Edit, Account › D1 › Edit, Account › Queues › Edit, limited to your account. Store it only as a secret of the Environment `production` (below), never as a repository secret |                                                                                                                                                                                                                                                  |
+| CI/CD     | `gh secret set CLOUDFLARE_API_TOKEN --env production` (paste the token)                                                                                                                                                                                                                |                                                                                                                                                                                                                                                  |
+| CI/CD     | `gh secret set CLOUDFLARE_ACCOUNT_ID --env production` (the account id from `npx wrangler whoami`)                                                                                                                                                                                     |                                                                                                                                                                                                                                                  |
+| Queue     | Sign in the Cloudflare MCP server again with the products the issues need: in an interactive `claude` session run `/mcp`, choose the Cloudflare plugin, re-authenticate, and allow (read and edit) Workers, D1, Queues, R2, KV, Vectorize, AI Gateway and Workers AI                   |                                                                                                                                                                                                                                                  |
+| Queue     | Then `caffeinate -i scripts/auto/run_all.sh` (Claude turns on repository auto-merge after the queue's pull request is merged)                                                                                                                                                          |                                                                                                                                                                                                                                                  |
+| CI/CD     | After 6b's remote resources exist (6b's commands): `gh variable set DEPLOY_ENABLED --body true`; from then on every push to `main` deploys. Until then the `deploy` job is skipped                                                                                                     |                                                                                                                                                                                                                                                  |
+| 6b        | Remote D1 `my-stash` and queue `stash-links`: checked or created by the 6b build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here)                                                                                                           | done (2026-12-20, MCP GET: both already existed, nothing created; D1 `my-stash` id `596503a5-2c20-4867-a2e3-7afa6a5982ee` matches `wrangler.jsonc`; queue `stash-links` id `1de4d874398145edba1359ebf34139a1`; workers.dev subdomain `aqasim81`) |
+| 6b        | Before 6b's pull request merges: the CI/CD secrets above and `gh variable set DEPLOY_ENABLED --body true`, so the merge runs the `deploy` job (migrations, then deploy). If it is set later, the first deploy happens on the next push to `main`                                       |                                                                                                                                                                                                                                                  |
+| 6b        | After the first deploy: `npx wrangler secret put TURNSTILE_SECRET`, paste the always-pass test secret `1x0000000000000000000000000000000AA` (real keys in milestone 12). Save returns 403 until this is done                                                                           |                                                                                                                                                                                                                                                  |
+| 6b        | Open the live URL, save a link and check it reaches `done`. If README.md has no live URL yet, add it there and in the 6b section below                                                                                                                                                 |                                                                                                                                                                                                                                                  |
 
 ### 6c. Platform fixes (right after 6b)
 
 - Queue consumer: `createBatch()` for the batch; remove the create + get workaround; keep the test for repeated delivery.
+  The retry test in `test/queue.test.ts` fakes `create` and asserts its message; adapt its fake to `createBatch()`.
 - Add the dead letter queue `stash-links-dlq` to the consumer config (queue creation command goes to Commands for Ahmad).
 - `wrangler.jsonc`: Workers Logs, Traces (sampled, for example 10%) and Issues on.
 - A small `log()` helper for structured JSON logs; use it in the handlers and the Workflow; never log secrets or `env`.
@@ -72,9 +73,11 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 
 - Tests: URL normalising; save returns 201 for new and 200 for an existing URL; 400 bad_url; 403 when Turnstile fails;
   429 when the limiter says no; the queue consumer starts a Workflow and treats a repeated delivery as harmless.
-- Commit everything that is in the working tree today (check `git status` first; nothing from `.dev.vars`).
-- Create the remote D1, queue and Workflow, apply migrations remotely, set the Turnstile secret, deploy.
-  Note the live URL here: (to fill in)
+- Done (#1): 30 tests in `test/` (setup, URL, links, queue, Workflow), all offline; siteverify is a `fetch` spy.
+- Done: commit everything that is in the working tree today (commit 916ba49).
+- Create the remote D1, queue and Workflow, apply migrations remotely, set the Turnstile secret, deploy. D1 and queue
+  exist (checked in #1); the Workflow, migrations and deploy come from the CI `deploy` job; the secret is Ahmad's step.
+  Live URL (live after the first CI deploy): https://stash-edge.aqasim81.workers.dev
 
 ## Decisions log
 
@@ -96,6 +99,17 @@ Write one line per decision: what, why, what the alternative was. These are the 
   without a check that blocks the merge. Preview URLs per pull request come with 13, with staging resources, because
   previews on production bindings would write to production data.
 
+- Test keys until milestone 12 (Ahmad, 2026-12-18): the first deploy uses Turnstile's always-pass sitekey and secret,
+  so the rate limit is the only guard on the live site (PRD section 13). Alternative: a `TURNSTILE_SITEKEY` var served
+  by `GET /api/config`, which adds a route and scope.
+- Tests set `TURNSTILE_SECRET` in `miniflare.bindings` (#1): the result is the same locally and in CI, and no secret
+  file is needed. Alternative: the local secrets file in CI, rejected because it is a secret and runs would differ.
+- Links tests use a fake queue producer and an always-allow limiter (#1): the request path is tested on its own, and the
+  real local queue would start Workflows that fetch pages. The consumer has its own tests.
+- Siteverify mocked with a `vi.spyOn(globalThis, 'fetch')` spy, not MSW (#1): no new dependency; any other outbound
+  fetch fails the test.
+- `normaliseUrl` in its own module `src/url.ts` (#1): unit tested without exporting internals from the entry point.
+
 - Queue in front of the Workflow: Save must answer in under a second and must survive spikes; the queue absorbs bursts
   and retries delivery, the Workflow gives per-step retries and saved progress.
 - Workflow id = link id: a repeated queue delivery cannot start a second run for the same link (at-least-once delivery made harmless).
@@ -113,7 +127,9 @@ Write one line per decision: what, why, what the alternative was. These are the 
 
 ## Demo script (fill in as milestones land)
 
-1. Save a link: show the instant 201 and the status moving queued, processing, done.
+0. Run `npm test -- --run`: 30 offline tests cover save (201/200/400/403/429), list, queue consumer and Workflow.
+1. Save a link on https://stash-edge.aqasim81.workers.dev: show the instant 201 and the status moving queued,
+   processing, done.
 2. Show the summary and screenshot.
 3. Search in plain words.
 4. Open AI Gateway: logs and cost of the AI calls.

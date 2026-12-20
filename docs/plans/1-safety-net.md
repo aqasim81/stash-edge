@@ -138,14 +138,14 @@ From the docs-researcher, December 2026.
 
 ## Slices
 
-- [ ] 1. Test setup and refactor: `vitest.config.mts` (migrations, test bindings), `test/apply-migrations.ts`;
+- [x] 1. Test setup and refactor: `vitest.config.mts` (migrations, test bindings), `test/apply-migrations.ts`;
       move `normaliseUrl` to `src/url.ts` (no behaviour change). `npm run check` passes.
-- [ ] 2. The test-writer writes `test/helpers.ts` and the tests from the table above. They are committed while some
+- [x] 2. The test-writer writes `test/helpers.ts` and the tests from the table above. They are committed while some
       may still fail, but `npm run check` passes (no type errors).
-- [ ] 3. The setup, URL, links, queue and Workflow tests pass against the current code. No behaviour change is
+- [x] 3. The setup, URL, links, queue and Workflow tests pass against the current code. No behaviour change is
       expected: if a test shows a real bug, fix it and record it in AI_NOTES.md.
-- [ ] 4. Doc comments on the functions in `src/` that have none (rule 9).
-- [ ] 5. Remote resources with the Cloudflare MCP server (rule 8, automated-run exception), one request per call.
+- [x] 4. Doc comments on the functions in `src/` that have none (rule 9).
+- [x] 5. Remote resources with the Cloudflare MCP server (rule 8, automated-run exception), one request per call.
       `${accountId}` is the MCP server's account. (a) D1: `GET /accounts/${accountId}/d1/database` (filter
       `name=my-stash`). If `my-stash` exists with id `596503a5-2c20-4867-a2e3-7afa6a5982ee`, reuse it; if it exists
       with another id, put that id in `wrangler.jsonc`; if it does not exist, `POST /accounts/${accountId}/d1/database`
@@ -161,6 +161,18 @@ From the docs-researcher, December 2026.
       first deploy run `npx wrangler secret put TURNSTILE_SECRET` with the always-pass test secret; if slice 5 found no
       workers.dev subdomain, put the live URL in README.md and PROGRESS.md; then check by hand on the live site that a
       saved link reaches `done`.
+
+**Slice 5 result (2026-12-20, Cloudflare MCP, GET only, nothing created or changed):** D1 `my-stash` exists with id
+`596503a5-2c20-4867-a2e3-7afa6a5982ee` (matches `wrangler.jsonc`, so no change and no `wrangler types` needed); queue
+`stash-links` exists (id `1de4d874398145edba1359ebf34139a1`); workers.dev subdomain `aqasim81`, so the live URL is
+`https://stash-edge.aqasim81.workers.dev`, now in README.md and PROGRESS.md (live after the first CI deploy).
+
+**Build notes:** all 30 tests passed against the current code, so no bug was found and AI_NOTES.md has no entry. The
+`fetch` spy catches the handler's fetches, so MSW was not added (Auto-decision 4 not used). The test-writer added
+`"lib": ["es2024", "esnext.disposable"]` to `test/tsconfig.json`, which `await using` needs. The tests call the
+handlers through a typed alias in `test/helpers.ts`, because `src/index.ts` declares `fetch`/`queue` with two
+parameters. Two "uncaught exception" log lines in the test output (`instance.already_exists`, `page unreachable`) are
+the failures the tests cause on purpose.
 
 The commands for Ahmad are copied to the "Commands for Ahmad" table in PROGRESS.md in the plan stage, when the plan is
 approved (rule 8).

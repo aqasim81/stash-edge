@@ -4,7 +4,7 @@ A personal read-it-later app built entirely on Cloudflare's Developer Platform. 
 then in the background opens the page in a real browser, stores a screenshot, writes a short AI summary and makes it
 searchable by meaning. Open tabs update live, and you can ask questions about everything you have saved.
 
-**Live:** (URL after first deploy) · **Spec:** [PRD.md](PRD.md) · **Status and decisions:** [PROGRESS.md](PROGRESS.md)
+**Live:** [stash-edge.aqasim81.workers.dev](https://stash-edge.aqasim81.workers.dev) (live after the first CI deploy) · **Spec:** [PRD.md](PRD.md) · **Status and decisions:** [PROGRESS.md](PROGRESS.md)
 
 ## Architecture
 

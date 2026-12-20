@@ -1,9 +1,11 @@
 import { json, notFound, badRequest } from './http';
 import { verifyTurnstile } from './turnstile';
+import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
 
 export { ProcessLink } from './process-link';
 
+/** A row of the `links` table. */
 type Link = {
 	id: string;
 	url: string;
@@ -15,8 +17,9 @@ type Link = {
 	created_at: string;
 };
 
-// Worker entry point
+/** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
+	/** Routes `GET` and `POST /api/links`; anything else is a 404. */
 	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
 		const { pathname } = url;
@@ -26,6 +29,7 @@ export default {
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env);
 		return notFound();
 	},
+	/** Starts one `ProcessLink` Workflow per message (id = linkId) and acks it; a real failure rethrows so the batch is retried. */
 	async queue(batch, env): Promise<void> {
 		for (const message of batch.messages) {
 			const { linkId, url } = message.body;
@@ -43,18 +47,7 @@ export default {
 	},
 } satisfies ExportedHandler<Env, LinkMessage>;
 
-function normaliseUrl(value: unknown): string | null {
-	if (typeof value !== 'string') return null;
-	try {
-		const url = new URL(value.trim());
-		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-		url.hash = '';
-		return url.toString();
-	} catch {
-		return null;
-	}
-}
-
+/** Saves a link: rate limit, Turnstile, URL check, then insert and queue it (201), or return the existing one (200). */
 async function addLink(request: Request, env: Env): Promise<Response> {
 	const ip = request.headers.get('cf-connecting-ip');
 	const { success } = await env.SAVE_LIMITER.limit({ key: ip ?? 'unknown' });
@@ -73,13 +66,14 @@ async function addLink(request: Request, env: Env): Promise<Response> {
 		.bind(id, url, new Date().toISOString())
 		.run();
 
-	//Add to queue
+	// Only a new row is queued.
 	if (meta.changes) await env.LINKS_QUEUE.send({ linkId: id, url } satisfies LinkMessage);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
 	return json({ link }, meta.changes ? 201 : 200);
 }
 
+/** Returns the 50 newest links, newest first. */
 async function listLinks(env: Env): Promise<Response> {
 	const { results } = await env.DB.prepare('SELECT * FROM links ORDER BY created_at DESC LIMIT 50').all<Link>();
 	return json({ links: results });
