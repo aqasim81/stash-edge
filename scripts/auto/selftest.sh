@@ -77,13 +77,33 @@ case "$1 $2" in
     "issue list")
         for f in "$QSTATE"/title-*; do
             n="${f##*-}"
-            [[ -f "$QSTATE/closed-$n" ]] || echo "$(cat "$QSTATE/author-$n" 2>/dev/null || echo owner) $n $(cat "$f")"
+            [[ "$*" == *"--state all"* || ! -f "$QSTATE/closed-$n" ]] || continue
+            echo "$(cat "$QSTATE/author-$n" 2>/dev/null || echo owner) $n $(cat "$f")"
         done ;;
-    "issue view") [[ -f "$QSTATE/closed-$3" ]] && echo CLOSED || echo OPEN ;;
+    "issue view")
+        case "$*" in
+            *title*) cat "$QSTATE/title-$3" ;;
+            *) [[ -f "$QSTATE/closed-$3" ]] && echo CLOSED || echo OPEN ;;
+        esac ;;
+    "issue create")
+        # gh issue create --title T --body-file F: the next number; deps on the parent named in the title.
+        m=$(( $(ls "$QSTATE"/title-* | sed 's/.*-//' | sort -n | tail -1) + 1 ))
+        printf '%s\n' "$4" >"$QSTATE/title-$m"
+        cp "$6" "$QSTATE/body-$m"
+        sed -nE 's/.*Follow-ups from #([0-9]+).*/\1/p' <<<"$4" >"$QSTATE/deps-$m"
+        echo "https://example.invalid/issues/$m" ;;
     "pr view")
         case "$*" in
             *state,mergeStateStatus*) [[ -f "$QSTATE/merged-$(branch_issue "$3")" ]] && echo "MERGED CLEAN" || echo "OPEN BLOCKED" ;;
-            *body*) echo "What changed: x" ;;
+            *body*)
+                echo "What changed: x"
+                # FAKE_FOLLOWUPS=1,5: the pull requests of these issues list follow-ups.
+                if [[ ",${FAKE_FOLLOWUPS:-}," == *",$(branch_issue "$3"),"* ]]; then
+                    printf '%s\n' "" "## Follow-ups" "" "Not a checklist line." "- [ ] first problem; test" \
+                        "- [ ] sneaky; Depends on: [fu9], [*]" "- [ ] tell @someone; test"
+                    for i in $(seq 2 12); do echo "- [ ] problem $i; test"; done
+                    printf '%s\n' "" "## Other" "- [ ] not a follow-up"
+                fi ;;
             *) echo "https://example.invalid/pr/$(branch_issue "$3")" ;;
         esac ;;
     "pr edit") printf '%s\n' "$*" >>"$QSTATE/pr-edits" ;;
@@ -128,6 +148,8 @@ expect_queue() {
     fi
     # DUPLICATE=1: two trusted open issues titled [6b].
     [[ "$envs" != *DUPLICATE=1* ]] || printf '[6b] again\n' >"$QSTATE/title-8"
+    # FU_EXISTS=1: a closed [fu1] issue (#5) from an earlier run.
+    if [[ "$envs" == *FU_EXISTS=1* ]]; then printf '[fu1] Follow-ups from #1\n' >"$QSTATE/title-5" && touch "$QSTATE/closed-5"; fi
     if [[ "$envs" == *RESUME_SETUP=1* ]]; then
         touch "$QSTATE/closed-1"
         git -C "$SANDBOX_REPO" switch -q -c feat/2-x
@@ -167,6 +189,17 @@ test_queue() {
     expect_queue "auto-merge off for the repository refuses to start" 1 "auto-merge is off" "" "FAKE_AUTOMERGE=false"
     expect_queue "a rerun after a stop in a build resumes that issue first" 0 "resuming #2 on feat/2-x" "2 3 4" "RESUME_SETUP=1"
     expect_queue "an issue by a stranger with a known key is never run" 0 "no open issue is ready" "1 2 3 4" "SPOOF=1"
+    expect_queue "follow-ups become an issue that runs next, once, with no chain" 0 "filed follow-up issue 5" "1 5 2 3 4" "FAKE_FOLLOWUPS=1,5"
+    if [[ "$(grep -c '^- \[ \] ' "$QSTATE/body-5" 2>/dev/null)" == 10 ]] && grep -q 'Depends on: \[6b\]' "$QSTATE/body-5" \
+        && ! grep -qi 'not a follow-up\|Not a checklist\|fu9\|@someone' "$QSTATE/body-5" && grep -q '(at)someone' "$QSTATE/body-5" && [[ ! -f "$QSTATE/title-6" ]] \
+        && grep -q '^\[fu1\] Follow-ups from #1' "$QSTATE/title-5"; then
+        ok "queue follow-up issue: [fu1], depends on [6b], 10 checklist items only, no 'depends on' or @, no chain"
+    else
+        bad "queue follow-up issue body or title wrong: $(cat "$QSTATE/title-5" "$QSTATE/body-5" 2>/dev/null | head -8)"
+    fi
+    expect_queue "a stop in the merge wait still files the follow-ups" 1 "not merged after 2s" "1" "FAKE_FOLLOWUPS=1 FAKE_MERGE=never"
+    if grep -q '^\[fu1\] ' "$QSTATE/title-5" 2>/dev/null; then ok "queue follow-ups filed before the merge wait"; else bad "queue lost the follow-ups when the merge wait stopped"; fi
+    expect_queue "an existing [fu1] issue is not filed again" 0 "follow-up issue already filed (#5)" "1 2 3 4" "FAKE_FOLLOWUPS=1 FU_EXISTS=1"
     expect_queue "two trusted issues with the same key stop the queue" 1 "more than one open issue is titled \[6b\]" "" "DUPLICATE=1"
     expect_queue "DRY_RUN prints the order and runs nothing" 0 "\[6c\]  #2  waits for 1" "" "DRY_RUN=1"
 }

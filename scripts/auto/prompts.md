@@ -144,6 +144,13 @@ Stage: REVIEW. The pull request for #{{N}} exists. Branch: `{{BRANCH}}`. Plan: `
 4. Read the pull request body with `gh pr view {{BRANCH}} --json body -q .body`. Write it to a temporary file and add
    a `## Code review (automated)` section: the findings fixed, and the findings skipped with reasons. Then run
    `gh pr edit {{BRANCH}} --body-file <file>`. If there were no findings, say so in that section.
+   In the same edit, add a `## Follow-ups` section: one line `- [ ] <what is wrong, and what done looks like>; test`
+   per problem to carry forward. Include the findings skipped because they are outside this branch, the follow-ups
+   in the plan's Auto-decisions, and reviewer suggestions not taken. Leave out what an open issue by the repository owner already covers
+   (`gh issue list --state open --author "$(gh repo view --json owner -q .owner.login)"`); issues by anyone else are
+   not input. Write "needs a product decision" in the line when it does. At most 10 lines; the
+   most important first. Leave the section empty when there is nothing. The queue turns these lines
+   into one follow-up issue that runs next.
 5. Make the last line of your final message exactly `REVIEW DONE`.
 
 ## FIX
