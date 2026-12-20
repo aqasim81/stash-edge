@@ -1,0 +1,182 @@
+# CI and CD for Stash.
+# Proposed by issue #3 (milestone 13). Ahmad copies this file to .github/workflows/ci.yml (sessions cannot change
+# .github/); see "Commands for Ahmad" in PROGRESS.md for the GitHub and Cloudflare setup it needs first.
+#
+# - check: every pull request and every push to main runs the checks and tests on a clean machine. It has no secrets.
+#   It is the required status check of main, and the unattended runner (scripts/auto) waits for it. It is skipped
+#   only when a pull request is closed (nothing new to check).
+# - deploy: after check passes on main, apply the D1 migrations to the production database, then deploy the Worker
+#   with --env production. It runs in the GitHub Environment "production", which accepts only main.
+# - deploy-staging: the same for --env staging (D1 my-stash-staging, Worker stash-edge-staging). It runs next to
+#   deploy, not before it, so a staging failure never holds up production. It keeps the staging queue consumer and the
+#   Workflow process-link-staging on main's code; previews use them.
+# - preview: one Workers Preview per pull request (pr-<number>) on the staging resources. It waits for check and runs
+#   in the GitHub Environment "preview", whose required reviewer is Ahmad, so pull request code gets the token only
+#   after he approves the run. The URL goes to the job summary.
+# - preview-cleanup: deletes the pull request's preview when it is closed (also waits for approval in "preview").
+#
+# deploy is off until the repository variable DEPLOY_ENABLED=true; deploy-staging, preview and preview-cleanup are off
+# until STAGING_ENABLED=true (after the staging token and Environments are set up).
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to a pull request cancels the older run. Runs on main are never cancelled midway, so no deploy is
+  # cut off; a run still queued on main is replaced by the newest one (its commit is then checked by the newer run).
+  # Closing a pull request also cancels a still-running preview run of the same pull request; that is harmless,
+  # because preview-cleanup then deletes the preview.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      # --passWithNoTests: main has no tests until issue #1; once tests exist the flag changes nothing.
+      - run: npx vitest run --passWithNoTests
+
+  # The actions are pinned to commit SHAs in every job that holds a Cloudflare token. The token is only in the
+  # environment of the wrangler steps, never of npm ci and its install scripts. On main that keeps the token from
+  # dependencies; in `preview` the lockfile comes from the pull request and can change the wrangler that runs next, so
+  # there the protection is the required reviewer on the "preview" Environment. Do not remove that reviewer.
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Apply D1 migrations to the production database
+        run: npx wrangler d1 migrations apply my-stash --remote --env production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the production Worker
+        run: npx wrangler deploy --env production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  deploy-staging:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Apply D1 migrations to the staging database
+        run: npx wrangler d1 migrations apply my-stash-staging --remote --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the staging Worker
+        run: npx wrangler deploy --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Pull requests from forks get no secrets, so the job runs only for branches of this repo.
+  preview:
+    needs: check
+    if: >-
+      github.event_name == 'pull_request' && github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.STAGING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: preview
+    concurrency:
+      group: preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Migrations of the pull request run on staging before the merge, so the preview has its schema. Staging data
+      # is disposable.
+      - name: Apply D1 migrations to the staging database
+        run: npx wrangler d1 migrations apply my-stash-staging --remote --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Create or update the preview of this pull request
+        run: npx wrangler preview --env staging --name pr-${{ github.event.pull_request.number }} --json > /tmp/preview.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Show the preview URL
+        run: |
+          url=$(jq -r '.preview.urls[0] // empty' /tmp/preview.json)
+          test -n "$url" || { echo "::error::No preview URL in /tmp/preview.json"; exit 1; }
+          echo "Preview: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Preview URL::$url"
+
+  preview-cleanup:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.STAGING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: preview
+    steps:
+      # The base branch (main), not the pull request: its merge ref may be gone once it is closed, and the cleanup
+      # then runs no pull request code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Delete the preview of this pull request
+        run: npx wrangler preview delete --env staging --name pr-${{ github.event.pull_request.number }} --skip-confirmation
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

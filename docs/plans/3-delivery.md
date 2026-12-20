@@ -170,9 +170,9 @@ slice 5).
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table (new `test/delivery-config.test.ts`, `test/delivery-ci.test.ts`,
+- [x] 1. The test-writer writes the tests in the table (new `test/delivery-config.test.ts`, `test/delivery-ci.test.ts`,
       `test/delivery-readme.test.ts`, JSONC scanner shared). Committed while failing.
-- [ ] 2. Remote staging resources with the Cloudflare MCP server, one request per call, GET first, reuse if present:
+- [x] 2. Remote staging resources with the Cloudflare MCP server, one request per call, GET first, reuse if present:
       `GET /accounts/${accountId}/d1/database` → if `my-stash-staging` is missing, `POST /accounts/${accountId}/d1/database`
       with `{ name: 'my-stash-staging' }`; `GET /accounts/${accountId}/queues` → if missing, `POST
 /accounts/${accountId}/queues` with `{ queue_name: 'stash-links-staging' }` and with
@@ -180,12 +180,15 @@ slice 5).
       Ahmad" (done). The Workflow `process-link-staging` and the staging Worker are created by the first `deploy-staging`
       run. If an MCP call is refused, end with `BLOCKED: staging D1 or queues cannot be created through the Cloudflare
 MCP server` (no placeholder id: a staging config without a real id cannot be deployed).
-- [ ] 3. `wrangler.jsonc`: `env.production`, `env.staging` with `previews`, the staging D1 id from slice 2; `npx wrangler
+      Done 2026-12-21: none existed; created D1 `my-stash-staging` (`ef9e2f5e-9074-4346-af27-de90377d9b42`), queues
+      `stash-links-staging` (`03537e07ea1845d7b1c4a6923aea901e`) and `stash-links-staging-dlq`
+      (`1d320f23b9ee42c19b91fb0563ce1f48`; first POST returned HTTP 500 and created nothing, checked by GET, retry ok).
+- [x] 3. `wrangler.jsonc`: `env.production`, `env.staging` with `previews`, the staging D1 id from slice 2; `npx wrangler
 types`. Check locally with `npx wrangler deploy --dry-run --env production --outdir /tmp/stash-prod` and
       `--env staging --outdir /tmp/stash-staging` (no upload). `package.json` deploy script.
       `test/delivery-config.test.ts` green.
-- [ ] 4. `docs/ci/ci.yml`: the full proposed workflow (Design). `test/delivery-ci.test.ts` green.
-- [ ] 5. `README.md` sections Deploy and Previews; PROGRESS.md: milestone 13 status, Commands for Ahmad updated.
+- [x] 4. `docs/ci/ci.yml`: the full proposed workflow (Design). `test/delivery-ci.test.ts` green.
+- [x] 5. `README.md` sections Deploy and Previews; PROGRESS.md: milestone 13 status, Commands for Ahmad updated.
       `test/delivery-readme.test.ts` green; all tests and `npm run check` green.
 - [ ] 6. (manual) Ahmad: GitHub and Cloudflare setup, then copy the workflow (commands below, in this order). The
       first previews may fail to save or process links until the first `deploy-staging` has created
@@ -198,7 +201,7 @@ types`. Check locally with `npx wrangler deploy --dry-run --env production --out
 
 | Milestone | Command                                                                                                                                                                                                                                                                                                                      | Done |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 13        | Remote D1 `my-stash-staging` and queues `stash-links-staging`, `stash-links-staging-dlq`: checked or created by the 13 build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here)                                                                                                     |      |
+| 13        | Remote D1 `my-stash-staging` and queues `stash-links-staging`, `stash-links-staging-dlq`: checked or created by the 13 build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here)                                                                                                     | yes  |
 | 13        | Cloudflare dashboard → API Tokens → Create a second token for staging and previews (same permissions as the production one: Workers Scripts Edit, D1 Edit, Queues Edit). A separate token can be revoked without touching production                                                                                         |      |
 | 13        | GitHub → Settings → Environments → New environment `staging`, deployment branches: `main` only, no reviewers (used by `deploy-staging`)                                                                                                                                                                                      |      |
 | 13        | GitHub → Settings → Environments → New environment `preview`, deployment branches: all branches, **Required reviewers: you** (recommended: pull request code, also from unattended runs, gets an account-wide token only after you approve the run; the required check `check` does not wait for it)                         |      |
@@ -231,6 +234,10 @@ types` and the config tests, and notes it in AI_NOTES.md.
 - **`preview-cleanup` also waits for Ahmad's approval** (Environment `preview`), also after an auto-merge. A preview
   left behind costs nothing and is dropped when the 100-preview limit is reached.
 - 100 previews per Worker on Free; old ones are dropped first, cleanup keeps the count low.
+- **Staging migrations can race** (ship review): `deploy-staging` on main and a `preview` run can apply migrations
+  to `my-stash-staging` at the same time; one may fail and is simply re-run. Staging data is disposable.
+- **Preview Workflow binding has no `script_name`** (ship review): the docs say a preview's Workflow binding runs the
+  deployed staging Worker's code. Check on the first preview that `process-link-staging` stays on the staging Worker.
 
 ## Auto-decisions
 
@@ -258,6 +265,17 @@ types` and the config tests, and notes it in AI_NOTES.md.
 10. **A repository variable `STAGING_ENABLED` gates `deploy-staging`, `preview` and `preview-cleanup`; `deploy` keeps
     `DEPLOY_ENABLED`.** Why: the copied file stays green until the staging setup is done, like `DEPLOY_ENABLED` did for
     production. Alternative: reuse `DEPLOY_ENABLED` (production would wait for staging setup, or previews fail red).
+11. **Build: the dry runs of slice 3 were replaced by `npx wrangler types` and `npx wrangler dev --env staging` /
+    `--env production`.** Why: the runner guard blocks every `wrangler deploy`, dry run included. Both environments
+    load with their own bindings and no config warning; `Env` is unchanged (noted in AI_NOTES.md). Alternative: stop
+    the run until Ahmad runs the dry runs by hand.
+12. **Build: `preview-cleanup` checks out the base branch (`github.event.pull_request.base.ref`), not the pull
+    request.** Why: after a merge the pull request's merge ref may be gone, and the job that holds the token then runs
+    no pull request code. Alternative: the default checkout of the pull request's merge commit.
+13. **Build: `previews.d1_databases` also carries `migrations_dir`.** Why: the same entry as staging's, so the two
+    cannot drift. Alternative: leave it out (previews never apply migrations themselves).
+14. **Build: the README keeps "(live after the first CI deploy)" next to the live URL.** Why: the plan drops it only
+    after Ahmad's slice confirms the deploy. Alternative: drop it now.
 
 ## Review notes
 
