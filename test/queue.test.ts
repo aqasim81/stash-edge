@@ -2,7 +2,19 @@ import { createExecutionContext, createMessageBatch, getQueueResult, introspectW
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LinkMessage } from '../src/process-link';
-import { expectOnlySiteverify, handler, insertLink, loggedLines, makeTestEnv, mockSiteverify, spyOnConsole } from './helpers';
+import {
+	allLoggedLines,
+	expectOnlySiteverify,
+	getLink,
+	handler,
+	insertLink,
+	loggedLines,
+	makeTestEnv,
+	mockSiteverify,
+	setLinkStatus,
+	spyOnConsole,
+	updateFailingDb,
+} from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -209,4 +221,121 @@ describe('queue consumer', () => {
 			expectOnlySiteverify(fetchSpy, 0);
 		},
 	);
+});
+
+/** The delivery count of the last delivery with `max_retries: 3` (attempts start at 1, so 3 retries = 4th delivery). */
+const LAST_DELIVERY = 4;
+
+/** Two `queued` rows with ids unique to `prefix`, inserted in D1, and their messages. */
+async function insertQueuedPair(prefix: string): Promise<LinkMessage[]> {
+	const messages = [
+		{ linkId: `${prefix}-a`, url: `https://example.com/${prefix}-a` },
+		{ linkId: `${prefix}-b`, url: `https://example.com/${prefix}-b` },
+	];
+	for (const m of messages) await insertLink(m.linkId, m.url);
+	return messages;
+}
+
+/** A fake `createBatch` result with an unexpected error code (10001) for the first message only. */
+function oddCodeFor(linkId: string): BatchResult {
+	return { created: [], errors: [{ index: 0, id: linkId, code: 10001, message: 'internal error' }] };
+}
+
+describe('queue consumer: last delivery (dead letter)', () => {
+	it('marks a queued row failed (delivery_failed) on the last delivery, still retries the message, and logs link_dead_lettered', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const messages = await insertQueuedPair('dlq-last');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+
+		const result = await runQueue(makeBatch(messages, 'dlq-last', LAST_DELIVERY), envWith(fake.binding));
+
+		expect(result.retryMessages).toEqual([{ msgId: 'dlq-last-0' }]);
+		expect(result.explicitAcks).toEqual(['dlq-last-1']);
+		expect(result.retryBatch.retry).toBe(false);
+		const row = await getLink(messages[0].linkId);
+		expect(row?.status).toBe('failed');
+		expect(row?.error).toMatch(/^delivery_failed/);
+		expect((await getLink(messages[1].linkId))?.status).toBe('queued');
+		const dead = allLoggedLines(spies).filter((line) => line.event === 'link_dead_lettered');
+		expect(dead).toHaveLength(1);
+		expect(dead[0].linkId).toBe(messages[0].linkId);
+		expect(dead[0].attempts).toBe(LAST_DELIVERY);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('does not mark the row on an earlier delivery (attempts 3): message retried, row still queued, no link_dead_lettered', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const messages = await insertQueuedPair('dlq-early');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+
+		const result = await runQueue(makeBatch(messages, 'dlq-early', LAST_DELIVERY - 1), envWith(fake.binding));
+
+		expect(result.retryMessages).toEqual([{ msgId: 'dlq-early-0' }]);
+		const row = await getLink(messages[0].linkId);
+		expect(row?.status).toBe('queued');
+		expect(row?.error).toBeNull();
+		expect(allLoggedLines(spies).map((line) => line.event)).not.toContain('link_dead_lettered');
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('marks every queued row failed when createBatch throws on the last delivery, and retries the whole batch only', async () => {
+		const fetchSpy = mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair('dlq-thrown');
+		const fake = fakeWorkflow(new Error('workflows unavailable'));
+		const batch = makeBatch(messages, 'dlq-thrown', LAST_DELIVERY);
+		const perMessage = batch.messages.flatMap((m) => [vi.spyOn(m, 'ack'), vi.spyOn(m, 'retry')]);
+
+		const result = await runQueue(batch, envWith(fake.binding));
+
+		expect(result.retryBatch.retry).toBe(true);
+		expect(result.explicitAcks).toEqual([]);
+		expect(result.retryMessages).toEqual([]);
+		for (const spy of perMessage) expect(spy).not.toHaveBeenCalled();
+		for (const m of messages) {
+			const row = await getLink(m.linkId);
+			expect(row?.status).toBe('failed');
+			expect(row?.error).toMatch(/^delivery_failed/);
+		}
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it.each(['processing', 'done'] as const)('leaves a row that is already %s as it was on the last failed delivery', async (status) => {
+		const fetchSpy = mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair(`dlq-${status}`);
+		await setLinkStatus(messages[0].linkId, status);
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+
+		const result = await runQueue(makeBatch(messages, `dlq-${status}`, LAST_DELIVERY), envWith(fake.binding));
+
+		expect(result.retryMessages).toEqual([{ msgId: `dlq-${status}-0` }]);
+		const row = await getLink(messages[0].linkId);
+		expect(row?.status).toBe(status);
+		expect(row?.error).toBeNull();
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('still retries the message when D1 fails while marking the row, and logs mark_failed_error', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const messages = await insertQueuedPair('dlq-d1-error');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+		const testEnv: Env = { ...envWith(fake.binding), DB: updateFailingDb() };
+		const batch = makeBatch(messages, 'dlq-d1-error', LAST_DELIVERY);
+		const ctx = createExecutionContext();
+
+		await expect(handler.queue(batch, testEnv, ctx)).resolves.toBeUndefined();
+
+		const result = await getQueueResult(batch, ctx);
+		expect(result.retryMessages).toEqual([{ msgId: 'dlq-d1-error-0' }]);
+		expect(result.explicitAcks).toEqual(['dlq-d1-error-1']);
+		expect((await getLink(messages[0].linkId))?.status).toBe('queued');
+		const markErrors = allLoggedLines(spies).filter((line) => line.event === 'mark_failed_error');
+		expect(markErrors.length).toBeGreaterThan(0);
+		expect(markErrors[0].linkId).toBe(messages[0].linkId);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
 });

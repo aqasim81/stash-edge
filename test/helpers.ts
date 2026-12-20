@@ -57,9 +57,10 @@ function inputUrl(input: RequestInfo | URL): string {
 
 /**
  * How the fake siteverify answers: `pass` / `fail` are JSON `{ success }`; `network_error` rejects the fetch;
- * `not_json` is a 200 `text/html` page "oops"; `server_error` is a 500 with JSON `{}`.
+ * `not_json` is a 200 `text/html` page "oops"; `server_error` is a 500 with JSON `{}`; `timeout` rejects the fetch
+ * the way `AbortSignal.timeout()` does (a `TimeoutError` DOMException).
  */
-export type SiteverifyMode = 'pass' | 'fail' | 'network_error' | 'not_json' | 'server_error';
+export type SiteverifyMode = 'pass' | 'fail' | 'network_error' | 'not_json' | 'server_error' | 'timeout';
 
 /** A fake page for the fetch spy: status (default 200), headers and body (default empty). */
 export type FakePage = { status?: number; headers?: HeadersInit; body?: BodyInit | null };
@@ -77,6 +78,8 @@ function siteverifyReply(mode: SiteverifyMode): Promise<Response> {
 			return Promise.resolve(new Response('oops', { status: 200, headers: { 'content-type': 'text/html' } }));
 		case 'server_error':
 			return Promise.resolve(Response.json({}, { status: 500 }));
+		case 'timeout':
+			return Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
 	}
 }
 
@@ -212,4 +215,26 @@ export function getLink(id: string): Promise<Link | null> {
 /** Inserts a `queued` link row. */
 export async function insertLink(id: string, url: string, createdAt = new Date().toISOString()): Promise<void> {
 	await env.DB.prepare("INSERT INTO links (id, url, status, created_at) VALUES (?, ?, 'queued', ?)").bind(id, url, createdAt).run();
+}
+
+/** Sets the status of a link row (for tests that need a row in another state than `queued`). */
+export async function setLinkStatus(id: string, status: Link['status']): Promise<void> {
+	await env.DB.prepare('UPDATE links SET status = ? WHERE id = ?').bind(status, id).run();
+}
+
+/**
+ * A D1 binding around the real local D1 whose `prepare` throws for every `UPDATE` statement; all other statements
+ * (and `batch`, `exec`, ...) go to the real database. Simulates a D1 error while a row is marked `failed`.
+ */
+export function updateFailingDb(): D1Database {
+	const real = env.DB;
+	return {
+		prepare: (sql: string) => {
+			if (/^\s*UPDATE/i.test(sql)) throw new Error('D1_ERROR: update refused by test');
+			return real.prepare(sql);
+		},
+		batch: real.batch.bind(real),
+		exec: real.exec.bind(real),
+		withSession: real.withSession.bind(real),
+	} as unknown as D1Database;
 }

@@ -117,6 +117,22 @@ describe('isBlockedHost()', () => {
 	});
 });
 
+describe('isBlockedHost() documented limit: names are not resolved', () => {
+	it.each(['internal.example.com', '127.0.0.1.nip.io'])(
+		'allows the DNS name %s (even one that resolves to a private address)',
+		(hostname) => {
+			expect(isBlockedHost(hostname)).toBe(false);
+		},
+	);
+
+	it('fetches https://127.0.0.1.nip.io/ once and returns its title (the deployed runtime, not this check, refuses it)', async () => {
+		const fetchSpy = mockFetch('pass', { 'https://127.0.0.1.nip.io/': htmlPage('Nip') });
+
+		expect(await fetchTitle('https://127.0.0.1.nip.io/')).toBe('Nip');
+		expect(fetchedUrls(fetchSpy)).toEqual(['https://127.0.0.1.nip.io/']);
+	});
+});
+
 describe('fetchTitle() SSRF protection', () => {
 	it.each([
 		'http://2130706433/',

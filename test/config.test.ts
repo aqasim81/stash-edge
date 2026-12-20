@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { QUEUE_MAX_RETRIES } from '../src/link-status';
 import wranglerText from '../wrangler.jsonc?raw';
 
 /** The parts of `wrangler.jsonc` these tests read. */
@@ -90,6 +91,12 @@ describe('wrangler.jsonc', () => {
 		expect(consumer).toBeDefined();
 		expect(consumer?.dead_letter_queue).toBe('stash-links-dlq');
 		expect(consumer?.max_retries).toBe(3);
+	});
+
+	it('has max_retries of the stash-links consumer equal to QUEUE_MAX_RETRIES (the last-delivery check in the code)', () => {
+		const consumer = config.queues?.consumers?.find((c) => c.queue === 'stash-links');
+		expect(QUEUE_MAX_RETRIES).toBe(3);
+		expect(consumer?.max_retries).toBe(QUEUE_MAX_RETRIES);
 	});
 
 	it('turns on Workers Logs, sampled Traces and Issues', () => {
