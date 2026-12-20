@@ -692,7 +692,11 @@ cmd_run() {
         if [[ "$stage" == done ]]; then
             state_set done done "" "$(git rev-parse HEAD)"
             log "issue #$ISSUE is done in $(((SECONDS - started) / 60)) min: $(gh pr view "$(issue_branch)" --json url -q .url 2>/dev/null || echo 'pull request open')"
-            log "next for Ahmad: the manual steps and auto-decisions in the pull request, try the preview, merge"
+            if [[ -n "${RUN_ALL_QUEUE:-}" ]]; then
+                log "next: the queue turns on auto-merge; Ahmad reads the manual steps and auto-decisions in the pull request"
+            else
+                log "next for Ahmad: the manual steps and auto-decisions in the pull request, try the preview, merge"
+            fi
             exit 0
         fi
         [[ "$stage" != "$last" ]] || die "$stage: still the next stage after it ran; see $LOG_DIR/"

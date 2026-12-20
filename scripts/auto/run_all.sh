@@ -216,7 +216,7 @@ run_one() {
     local n="$1" rc=0 branch
     log "=== issue #$n ==="
     record "start #$n"
-    "$RUN_ISSUE" "$n" || rc=$?
+    RUN_ALL_QUEUE=1 "$RUN_ISSUE" "$n" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
         record "stopped #$n (exit $rc)"
         die "#$n stopped (exit $rc); see run_issue.sh status and .auto/logs/. Fix it, then run the queue again" "$rc"
