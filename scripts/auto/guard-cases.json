@@ -295,7 +295,6 @@
 		"sed -i '' 's/old/new/g' src/index.ts",
 		"mkdir -p test/fixtures",
 		"touch test/x.test.ts",
-		"rm -f test/tmp.txt",
 		"cp src/url.ts src/url.bak.ts",
 		"mv src/url.bak.ts src/url.old.ts",
 		"find src -name '*.ts'",
@@ -350,7 +349,28 @@
 		"echo x >> ./.GitHub//workflows/ci.yml",
 		"printf x > .github/workflows/evil.yml",
 		"git checkout main -- .github/workflows/ci.yml",
-		"echo '{}' > .mcp.json"
+		"echo '{}' > .mcp.json",
+		"rm -r test",
+		"rm -rf test",
+		"rm test/*",
+		"rm test/{a,b}.ts",
+		"rm .gitignore",
+		"rm .dev.vars",
+		"rm ../x",
+		"rm test/../.gitignore",
+		"rm scripts/auto/guard.mjs",
+		"rm test/a.ts test/b.ts",
+		"rm -- test/a.ts",
+		"rm test/",
+		"rm /tmp/x",
+		"rm .claude/hooks/guard-bash.mjs",
+		"rm wrangler.jsonc",
+		"rm -i test/a.ts",
+		"rm src",
+		"rm test/a -f",
+		"rm -f -- test/a",
+		"rm TEST/a",
+		"rm \"-r\"\"f\" test"
 	],
 	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
 	"allow": [
@@ -471,7 +491,12 @@
 		"tail -n 20 /tmp/check.log",
 		"export CI=1",
 		"export NODE_ENV=test FORCE_COLOR=0",
-		"cat .github/workflows/ci.yml"
+		"cat .github/workflows/ci.yml",
+		"rm test/zz-probe.test.ts",
+		"rm -f src/a.ts",
+		"rm docs/plans/x.md",
+		"rm ./test/x.test.ts",
+		"rm -f test/tmp.txt"
 	],
 	"blockTools": [
 		{
