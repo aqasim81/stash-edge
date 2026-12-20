@@ -81,7 +81,11 @@ function isBlockedIpv6(groups: number[]): boolean {
 /**
  * True if a URL hostname (`url.hostname`, IPv6 in brackets) must not be fetched: `localhost`, `*.localhost`
  * or an IP literal in a private, loopback, link-local, documentation or reserved range (IPv6: anything but global
- * unicast). Names are not resolved (no DNS).
+ * unicast).
+ *
+ * Limit: names are not resolved (no DNS), so a name that resolves to a private address (`127.0.0.1.nip.io`) passes.
+ * Deployed Workers refuse such a fetch themselves (error 1016); `wrangler dev` does not. The day the Worker gets
+ * private network reach (Workers VPC), resolve the name first (DoH) and run this check on every resolved address.
  */
 export function isBlockedHost(hostname: string): boolean {
 	const host = hostname.toLowerCase().replace(/\.$/, '');
@@ -129,8 +133,12 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<stri
 
 /**
  * Fetches a page and returns its text (at most MAX_PAGE_BYTES). Redirects are followed here, at most 5, and every
- * hop is checked first, so no private address is reached. A blocked target, too many redirects or a 4xx throws a
+ * hop is checked first, so no private IP literal is reached. A blocked target, too many redirects or a 4xx throws a
  * NonRetryableError; a 5xx throws a normal Error so the step retries.
+ *
+ * Limit: the check sees names only (see `isBlockedHost`); today the deployed runtime refuses names that resolve to
+ * private addresses, locally nothing does. If the Worker ever gets private network reach, resolve and check every
+ * address before each hop, and never send page fetches through a `vpc_networks` or `vpc_services` binding.
  */
 export async function fetchPage(url: string): Promise<string> {
 	let current = new URL(url);

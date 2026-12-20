@@ -168,18 +168,18 @@ From the docs-researcher, 2026-12-21.
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table above (new `test/bot-check.test.ts`; changes to
+- [x] 1. The test-writer writes the tests in the table above (new `test/bot-check.test.ts`; changes to
       `test/helpers.ts`, `test/queue.test.ts`, `test/links.test.ts`, `test/config.test.ts`,
       `test/fetch-page.test.ts`). Only `test/` is committed (`test: failing tests for #23`) while the tests fail.
       At this one commit `npm run check` may be red, because the tests import `src/link-status.ts`,
       `SITEVERIFY_TIMEOUT_MS` and `public/bot-check.js`, which do not exist yet (the accepted tests-first exception).
       The build goes straight on to slice 2 in the same session, so the session ends green.
-- [ ] 2. `src/link-status.ts` (`QUEUE_MAX_RETRIES`, `markQueuedLinkFailed`); `queueLink` uses it. Green: the
+- [x] 2. `src/link-status.ts` (`QUEUE_MAX_RETRIES`, `markQueuedLinkFailed`); `queueLink` uses it. Green: the
       config test and the "failing UPDATE does not give 500" test.
-- [ ] 3. `queue()` marks the row on the last failed delivery, then retries. Queue tests green.
-- [ ] 4. `addLink()` re-queues a `failed` link under a new id. Links tests green.
-- [ ] 5. `src/turnstile.ts` timeout; `public/bot-check.js` and `public/app.js`. Turnstile and bot-check tests green.
-- [ ] 6. `src/fetch-page.ts` doc comments (the SSRF limit); PROGRESS.md decisions log and the fu2 line under 6c.
+- [x] 3. `queue()` marks the row on the last failed delivery, then retries. Queue tests green.
+- [x] 4. `addLink()` re-queues a `failed` link under a new id. Links tests green.
+- [x] 5. `src/turnstile.ts` timeout; `public/bot-check.js` and `public/app.js`. Turnstile and bot-check tests green.
+- [x] 6. `src/fetch-page.ts` doc comments (the SSRF limit); PROGRESS.md decisions log and the fu2 line under 6c.
       `npm run check` and `npm test -- --run` pass.
 - [ ] 7. (manual) Ahmad, locally: `npm run dev`, block `challenges.cloudflare.com` in the browser's devtools (Network →
       block request domain), reload, save a link: the page says "The bot check did not load. Reload the page and try
@@ -234,6 +234,14 @@ the pull request. A decision marked OPEN stopped the run.
    delivery only. Alternative: the batch call.
 7. **PRD wording "after 3 failed deliveries" left as is** (it is 3 retries, 4 deliveries): a PRD change is Ahmad's;
    it goes to the pull request's Follow-ups.
+8. **Build: the queue consumer handles messages one after another** (`for ... of` with `await`, instead of
+   `forEach`), so the last-delivery mark finishes before `retry()` is called. Why: the plan says the mark runs before
+   the retry; a batch holds at most 10 messages and only last deliveries touch D1. Alternative: mark all failed
+   messages with `Promise.all` first, then ack and retry.
+9. **Build: the dead-letter reason is `delivery_failed: <code> <message>`** for a per-message error and
+   `delivery_failed: <error>` for a thrown `createBatch`. Alternative: only the code.
+10. **Build: `link_requeued` is logged before the queue send**, so a failed re-send logs `link_requeued` and then
+    `queue_send_failed` (the row goes back to `failed`). Alternative: log it only after a successful send.
 
 ## Review notes
 
