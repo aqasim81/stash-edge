@@ -65,9 +65,16 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 
 - Queue consumer: `createBatch()` for the batch; remove the create + get workaround; keep the test for repeated delivery.
   The retry test in `test/queue.test.ts` fakes `create` and asserts its message; adapt its fake to `createBatch()`.
-- Add the dead letter queue `stash-links-dlq` to the consumer config (queue creation command goes to Commands for Ahmad).
+- Add the dead letter queue `stash-links-dlq` to the consumer config; the queue is created through the Cloudflare MCP server.
 - `wrangler.jsonc`: Workers Logs, Traces (sampled, for example 10%) and Issues on.
 - A small `log()` helper for structured JSON logs; use it in the handlers and the Workflow; never log secrets or `env`.
+- Bugs already on `main`, found by #1's review and added here (see the decisions log, 2026-12-20), each with a test:
+  - the title fetch refuses private, loopback and link-local addresses, also after a redirect (SSRF);
+  - the title fetch reads at most 512 KB of the page;
+  - a siteverify network error or a reply that is not JSON gives 403 `bot_check_failed`, not 500;
+  - a failed queue send marks the new link `failed` with the reason in `error`, instead of leaving it `queued`;
+  - marking a link failed runs in its own `step.do()` with retries, so a temporary D1 error does not leave it `processing`;
+  - the save form shows an error when the API answers with something other than JSON.
 
 ### 6b. Safety net (do this first)
 
@@ -91,6 +98,10 @@ Write one line per decision: what, why, what the alternative was. These are the 
   queue needs no stops for buckets, indexes or namespaces. Limits: no deletes, no Worker deploys (CI does those), no
   SQL on remote D1, no secrets, tokens, billing, zones or DNS, and every call is logged. Alternative: let the CI deploy
   job create missing resources with its scoped token (no session ever has account access), or manual slices.
+- Six bugs already on `main`, found by #1's review, go into 6c (2026-12-20): SSRF and no size limit in the title
+  fetch, a 500 on a bad siteverify reply, links stuck at `queued` or `processing`, and the form hanging on a reply that
+  is not JSON. 6c already touches the queue, the Workflow and the handlers, and runs next. Alternative: a separate
+  bug-fix issue after 6c.
 
 - CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
   merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.

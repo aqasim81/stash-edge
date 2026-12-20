@@ -130,8 +130,11 @@ Follow `.claude/commands/ship-issue.md` with `$ARGUMENTS` = {{N}}, with these ov
 
 Stage: REVIEW. The pull request for #{{N}} exists. Branch: `{{BRANCH}}`. Plan: `{{PLAN_FILE}}`.
 
-1. Run the code-review skill at medium effort on this branch's diff against `main`.
-2. Fix every confirmed finding. `npm run check` and `npm test -- --run` must pass.
+1. Run the code-review skill with an explicit target: `/code-review medium {{BRANCH}}`. Check that what it reviewed
+   is this branch's own change (`git diff origin/main...HEAD`). If it reviewed `main` or found no changes, review
+   `git diff origin/main...HEAD` yourself. Findings in code this branch does not touch are not fixed here: list them
+   in the pull request under `## Code review (automated)` with a suggested follow-up.
+2. Fix every confirmed finding in this branch's change. `npm run check` and `npm test -- --run` must pass.
 3. If anything changed:
    1. Stage the changed files in a separate command.
    2. Run the `reviewer` subagent on the staged diff until it says READY TO COMMIT.
