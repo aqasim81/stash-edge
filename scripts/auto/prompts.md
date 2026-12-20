@@ -46,8 +46,12 @@ Follow CLAUDE.md, including its "Automated runs" section.
 - **Files: use the Read, Grep, Edit and Write tools**, not the shell. The runner's guard keeps Bash to a short list
   of programs, run by bare name from the project folder: git, gh, npm, npx, `npx wrangler` (`types`, `dev` and
   `--local` commands), `curl` to `http://localhost`, and `cat`, `head`, `tail`, `wc`, `ls`, `echo`, `grep` (short
-  options; `-r` only over a named folder such as `src`), `lsof`, `kill`, `pkill -f wrangler`. There is no `cd`,
-  `sed`, `cp`, `mv`, `rm`, `mkdir`, `find`, `bash` or `sh`; `node` only runs `.claude/hooks/mark-reviewed.mjs`.
+  options; `-r` only over a named folder such as `src`), `lsof`, `kill`, `pkill -f wrangler`, and `rm [-f] <one file>`
+  under `src/`, `test/`, `public/` or `docs/`. There is no `cd`, `sed`, `cp`, `mv`, `mkdir`, `find`, `bash` or `sh`;
+  `node` only runs `.claude/hooks/mark-reviewed.mjs`.
+- **Scratch files.** Probe, scratch and temporary files go in `/tmp`, never in the project. If you or a subagent left
+  one in the project, delete it with `rm <file>`. Never hide a file through `.gitignore`: committing `.gitignore`
+  stops the run.
 - **Shell forms the guard can read.** It blocks what it cannot read statically:
   - `$` variables (a bare `$?` is fine), `$(...)`, backticks, `<(...)`, `eval`, `xargs`, shell functions, and piping
     into a shell
