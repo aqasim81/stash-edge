@@ -1,4 +1,12 @@
-/** Checks a Turnstile token with siteverify; a missing or empty token fails without a call. */
+import { log } from './log';
+
+/** The Turnstile siteverify endpoint. */
+const SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+
+/**
+ * Checks a Turnstile token with siteverify; a missing or empty token fails without a call. A network error or a
+ * reply that is not JSON also fails (logged as `siteverify_error`, without the token or the secret).
+ */
 export async function verifyTurnstile(token: unknown, secret: string, ip: string | null): Promise<boolean> {
 	if (typeof token !== 'string' || !token) return false;
 
@@ -7,7 +15,12 @@ export async function verifyTurnstile(token: unknown, secret: string, ip: string
 	form.append('response', token);
 	if (ip) form.append('remoteip', ip);
 
-	const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form });
-	const result = await res.json<{ success: boolean }>();
-	return result.success === true;
+	try {
+		const res = await fetch(SITEVERIFY_URL, { method: 'POST', body: form });
+		const result = await res.json<{ success?: unknown }>();
+		return result.success === true;
+	} catch (e) {
+		log('error', 'siteverify_error', { error: (e as Error).message });
+		return false;
+	}
 }

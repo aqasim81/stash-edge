@@ -9,6 +9,9 @@
 	"compatibility_date": "2026-11-29",
 	"observability": {
 		"enabled": true,
+		"logs": { "enabled": true, "invocation_logs": true },
+		"traces": { "enabled": true, "head_sampling_rate": 0.1 },
+		"issues": { "enabled": true },
 	},
 	"upload_source_maps": true,
 	/**
@@ -55,7 +58,9 @@
 	"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 	"queues": {
 		"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links" }],
-		"consumers": [{ "queue": "stash-links", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3 }],
+		"consumers": [
+			{ "queue": "stash-links", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "dead_letter_queue": "stash-links-dlq" },
+		],
 	},
 	/**
 	 * Service Bindings (communicate between multiple Workers)

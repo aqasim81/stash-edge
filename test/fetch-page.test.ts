@@ -142,6 +142,16 @@ describe('fetchTitle() SSRF protection', () => {
 		expect(fetchedUrls(fetchSpy)).toEqual(['https://example.com/redir-ftp']);
 	});
 
+	it('refuses a malformed redirect Location with bad_redirect after exactly one fetch', async () => {
+		const fetchSpy = mockFetch('pass', { 'https://example.com/redir-bad': redirectTo('http://[') });
+
+		const error = await rejection(fetchTitle('https://example.com/redir-bad'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toContain('bad_redirect');
+		expect(fetchedUrls(fetchSpy)).toEqual(['https://example.com/redir-bad']);
+	});
+
 	it('stops after 5 redirects: a 6th redirect fails with too_many_redirects', async () => {
 		const pages: Record<string, FakePage> = {};
 		for (let i = 0; i < 7; i++) pages[`https://example.com/hop/${i}`] = redirectTo(`https://example.com/hop/${i + 1}`);

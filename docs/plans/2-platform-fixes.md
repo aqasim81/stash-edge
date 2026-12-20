@@ -181,33 +181,33 @@ From the docs-researcher, December 2026.
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table above (new files `test/log.test.ts`, `test/fetch-page.test.ts`,
+- [x] 1. The test-writer writes the tests in the table above (new files `test/log.test.ts`, `test/fetch-page.test.ts`,
       `test/config.test.ts`, `test/reply.test.ts`, `test/raw.d.ts`; changes to `test/helpers.ts`, `test/queue.test.ts`,
       `test/links.test.ts`, `test/process-link.test.ts`). Only `test/` is committed (`test: failing tests for #2`),
       while the tests fail. At this one commit the type-checked ESLint run in `npm run check` may also be red (`tsc`
       uses the root `tsconfig.json`, which excludes `test/`), because the tests import modules that do not exist yet
       (`src/log.ts`, `src/fetch-page.ts`, the exported `fetchTitle`, `public/reply.js`); this is the accepted
       tests-first exception. From slice 2 on, check is green.
-- [ ] 2. First, skeletons of every new module so the imports resolve: `src/log.ts`, `src/fetch-page.ts` (with
+- [x] 2. First, skeletons of every new module so the imports resolve: `src/log.ts`, `src/fetch-page.ts` (with
       `isBlockedHost`, `fetchPage`, `MAX_PAGE_BYTES`), `fetchTitle` exported from `src/process-link.ts`,
       `public/reply.js`. Then `log()` and its use in `addLink`, `queue()` and the Workflow steps. Green after this
       slice: `test/log.test.ts`, the `link_saved` and no-secret tests in `test/links.test.ts`, the `link_failed` test
       in `test/process-link.test.ts`; the queue log test goes green in slice 3. `npm run check` green. If the console spy does not see the log call made inside the Workflow, the test checks the
       D1 row instead and the build notes it in AI_NOTES.md.
-- [ ] 3. Queue consumer on `createBatch()`; the workaround is removed. Batch-level `retryAll` and per-message
+- [x] 3. Queue consumer on `createBatch()`; the workaround is removed. Batch-level `retryAll` and per-message
       `ack()`/`retry()` are never both called in one run. Queue tests green.
-- [ ] 4. `fetchPage`: SSRF check on every hop, manual redirects, 512 KB cap; `fetchTitle` uses it. Fetch-page tests green.
-- [ ] 5. Siteverify errors give 403; a failed queue send marks the link failed; `mark failed` with explicit retries.
+- [x] 4. `fetchPage`: SSRF check on every hop, manual redirects, 512 KB cap; `fetchTitle` uses it. Fetch-page tests green.
+- [x] 5. Siteverify errors give 403; a failed queue send marks the link failed; `mark failed` with explicit retries.
       Links and Workflow tests green.
-- [ ] 6. `public/reply.js` and `public/app.js`; `index.html` loads the module. Reply test green. With `npm run dev`
+- [x] 6. `public/reply.js` and `public/app.js`; `index.html` loads the module. Reply test green. With `npm run dev`
       running, `curl http://localhost:8787/app.js` and `curl http://localhost:8787/reply.js` return the scripts and
       `curl http://localhost:8787/` contains `src="/app.js"`; then stop the dev server. If the runner guard blocks
       the dev server or `curl`, this check moves into manual slice 9.
-- [ ] 7. `wrangler.jsonc`: `dead_letter_queue` and the `observability` block; `npx wrangler types`. Config test green.
+- [x] 7. `wrangler.jsonc`: `dead_letter_queue` and the `observability` block; `npx wrangler types`. Config test green.
       Remote DLQ with the Cloudflare MCP server, one request per call: `GET /accounts/${accountId}/queues`; if
       `stash-links-dlq` is missing, `POST /accounts/${accountId}/queues` with `{ queue_name: 'stash-links-dlq' }`.
       Record the queue id in this plan and in PROGRESS.md "Commands for Ahmad" (done).
-- [ ] 8. PROGRESS.md: decisions log lines from Design, 6c section marked done, milestone table, demo script step
+- [x] 8. PROGRESS.md: decisions log lines from Design, 6c section marked done, milestone table, demo script step
       (Workers Logs with a JSON line, a trace). README if it lists features. `npm run check` and `npm test -- --run` pass.
 - [ ] 9. (manual) Ahmad, locally: `npm run dev`, open the page, save a link (the form shows `Saved.` and the list
       updates); with the dev server stopped, a save shows an error message instead of hanging. If slice 6 could not
@@ -262,6 +262,33 @@ the pull request. A decision marked OPEN stopped the run.
    error codes and nothing throws, so the behaviour the PRD describes holds. No PRD change.
 8. **Config checked by a test that reads `wrangler.jsonc`**, so the DLQ and observability criteria have an automated
    check. Alternative: check by hand only.
+9. **Build: a `createBatch` entry with an unexpected code is logged as `workflow_create_failed`** (error level, with
+   `linkId`, `code`, `error`); the plan named no event. Other events added beyond the plan: `link_done` (info),
+   `link_failed` (warn), `rate_limited` and `bot_check_failed` (warn) with no fields, so no IP is logged.
+   Alternative: log the IP on `rate_limited`, rejected as personal data.
+10. **Build: a 3xx without `Location`** (for example 304) is treated as an error like a 4xx (NonRetryableError
+    `HTTP 3xx`). Alternative: treat it as an empty page.
+11. **Build: an IPv6 literal that does not parse counts as blocked**, and IPv4-compatible `::a.b.c.d` (first 96 bits
+    zero) is blocked as a whole. Alternative: allow unparsable literals and let the runtime refuse them.
+12. **Ship: a malformed redirect `Location` throws `NonRetryableError('bad_redirect')`** (reviewer suggestion, with a
+    test). Alternative: let `new URL` throw a plain error, which the step retries for nothing.
+13. **Ship: reviewer suggestions not taken in this change** go to Follow-ups in the pull request: a timeout on the
+    siteverify fetch (older code), blocking 6to4 `2002::/16`, `192.0.0.0/24` and the documentation ranges, and a
+    clearer message when the Turnstile script has not loaded.
+
+## Build notes
+
+- Remote DLQ (slice 7, Cloudflare MCP, 2026-12-20): `GET /accounts/{id}/queues` showed only `stash-links`; `POST`
+  created `stash-links-dlq`, queue id `5ec54a0fe31940ba874936dfed794570`, `message_retention_period` 86400 s (24 hours,
+  as the Free plan risk says). Recorded in PROGRESS.md "Commands for Ahmad".
+- `?raw` imports `wrangler.jsonc` in the Workers test pool, so the `WRANGLER_JSONC` fallback was not needed; the console
+  spy sees `log()` calls inside Workflow steps, so the D1-row fallback was not needed either.
+- Slice 6 checked with `npx wrangler dev`: `/app.js` and `/reply.js` answer 200 `text/javascript`, and `/` contains
+  `src="/app.js"`.
+- `test/zz-probe.test.ts` is an untracked, skipped leftover from the test-writer's probe; the runner guard blocks `rm`.
+  It is not committed. Ahmad: delete it (`rm test/zz-probe.test.ts`).
+- The `uncaught exception ... page unreachable` lines in the test output come from miniflare when a test mocks a step
+  error with `mockStepError`; all tests pass.
 
 ## Review notes
 

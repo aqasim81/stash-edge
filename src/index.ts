@@ -1,4 +1,5 @@
 import { json, notFound, badRequest } from './http';
+import { log } from './log';
 import { verifyTurnstile } from './turnstile';
 import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
@@ -29,32 +30,57 @@ export default {
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env);
 		return notFound();
 	},
-	/** Starts one `ProcessLink` Workflow per message (id = linkId) and acks it; a real failure rethrows so the batch is retried. */
+	/**
+	 * Starts one `ProcessLink` Workflow per message (id = linkId) with a single `createBatch` call. A message whose
+	 * instance exists already is acked; one with another error is retried. If the call throws, the batch is retried later.
+	 */
 	async queue(batch, env): Promise<void> {
-		for (const message of batch.messages) {
-			const { linkId, url } = message.body;
-			try {
-				await env.PROCESS_LINK.create({ id: linkId, params: { linkId, url } });
-			} catch (e) {
-				// A repeated delivery: the instance already exists, so there is nothing to do.
-				// get() throws if it really does not exist, and then the message is retried.
-				await env.PROCESS_LINK.get(linkId).catch(() => {
-					throw e;
-				});
-			}
-			message.ack();
+		const instances = batch.messages.map(({ body: { linkId, url } }) => ({ id: linkId, params: { linkId, url } }));
+		let errors: WorkflowBatchCreateResult['errors'];
+		try {
+			({ errors } = await env.PROCESS_LINK.createBatch({ instances }));
+		} catch (e) {
+			const delaySeconds = retryDelaySeconds(Math.max(...batch.messages.map((m) => m.attempts)));
+			log('error', 'workflow_batch_failed', { error: (e as Error).message, messages: batch.messages.length, delaySeconds });
+			batch.retryAll({ delaySeconds });
+			return;
 		}
+
+		const failed = new Map(errors.filter((err) => !ALREADY_STARTED.has(err.code)).map((err) => [err.index, err]));
+		batch.messages.forEach((message, i) => {
+			const err = failed.get(i);
+			if (err) {
+				log('error', 'workflow_create_failed', { linkId: message.body.linkId, code: err.code, error: err.message });
+				message.retry();
+			} else {
+				message.ack();
+			}
+		});
 	},
 } satisfies ExportedHandler<Env, LinkMessage>;
+
+/** `createBatch` error codes for an instance that already exists (10405) or appears earlier in the batch (10415). */
+const ALREADY_STARTED = new Set([10405, 10415]);
+
+/** Delay before a failed batch is delivered again: 30 s × 2^(attempts − 1), at most 300 s. */
+function retryDelaySeconds(attempts: number): number {
+	return Math.min(30 * 2 ** Math.max(attempts - 1, 0), 300);
+}
 
 /** Saves a link: rate limit, Turnstile, URL check, then insert and queue it (201), or return the existing one (200). */
 async function addLink(request: Request, env: Env): Promise<Response> {
 	const ip = request.headers.get('cf-connecting-ip');
 	const { success } = await env.SAVE_LIMITER.limit({ key: ip ?? 'unknown' });
-	if (!success) return json({ error: 'too_many_requests' }, 429);
+	if (!success) {
+		log('warn', 'rate_limited');
+		return json({ error: 'too_many_requests' }, 429);
+	}
 
 	const body = await request.json<{ url?: unknown; token?: unknown }>().catch(() => null);
-	if (!(await verifyTurnstile(body?.token, env.TURNSTILE_SECRET, ip))) return json({ error: 'bot_check_failed' }, 403);
+	if (!(await verifyTurnstile(body?.token, env.TURNSTILE_SECRET, ip))) {
+		log('warn', 'bot_check_failed');
+		return json({ error: 'bot_check_failed' }, 403);
+	}
 
 	const url = normaliseUrl(body?.url);
 	if (!url) return badRequest('bad_url');
@@ -67,10 +93,22 @@ async function addLink(request: Request, env: Env): Promise<Response> {
 		.run();
 
 	// Only a new row is queued.
-	if (meta.changes) await env.LINKS_QUEUE.send({ linkId: id, url } satisfies LinkMessage);
+	if (meta.changes) await queueLink(env, id, url);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
 	return json({ link }, meta.changes ? 201 : 200);
+}
+
+/** Sends a new link to the queue; if the send fails, the row is marked `failed` with the reason, so it does not stay `queued`. */
+async function queueLink(env: Env, linkId: string, url: string): Promise<void> {
+	try {
+		await env.LINKS_QUEUE.send({ linkId, url } satisfies LinkMessage);
+		log('info', 'link_saved', { linkId });
+	} catch (e) {
+		const error = `queue_send_failed: ${(e as Error).message}`;
+		await env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?").bind(error, linkId).run();
+		log('error', 'queue_send_failed', { linkId, error });
+	}
 }
 
 /** Returns the 50 newest links, newest first. */
