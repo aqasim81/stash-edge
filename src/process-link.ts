@@ -1,9 +1,12 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 
+/** The queue message and Workflow params for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
 
+/** Workflow that processes one saved link: fetches its title and marks the row `done` or `failed`. */
 export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
+	/** Runs the steps; any failure is caught and recorded, so the instance always ends `complete`. */
 	async run(event: WorkflowEvent<LinkMessage>, step: WorkflowStep): Promise<void> {
 		const { linkId, url } = event.payload;
 		try {
@@ -30,6 +33,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
 	}
 }
 
+/** Fetches the page and returns its `<title>` (at most 200 chars) or null; a 4xx is not retried. */
 async function fetchTitle(url: string): Promise<string | null> {
 	const res = await fetch(url, { headers: { 'user-agent': 'StashBot/1.0' } });
 	if (res.status >= 400 && res.status < 500) throw new NonRetryableError(`HTTP ${res.status}`);
