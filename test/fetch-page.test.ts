@@ -88,11 +88,31 @@ describe('isBlockedHost()', () => {
 		'[::ffff:7f00:1]',
 		'[::ffff:a9fe:a9fe]',
 		'[64:ff9b::a00:1]',
+		'[2002:7f00:1::1]',
+		'[2001:0:4136:e378::1]',
+		'[2001:db8::1]',
+		'[fec0::1]',
+		'[64:ff9b:1::a00:1]',
+		'[::ffff:0:7f00:1]',
+		'192.0.0.1',
+		'192.0.2.1',
+		'198.51.100.1',
+		'203.0.113.1',
 	])('blocks %s', (hostname) => {
 		expect(isBlockedHost(hostname)).toBe(true);
 	});
 
-	it.each(['example.com', '8.8.8.8', '172.32.0.1', '[2606:4700::1111]'])('allows %s', (hostname) => {
+	it.each([
+		'example.com',
+		'8.8.8.8',
+		'172.32.0.1',
+		'[2606:4700::1111]',
+		'[2001:4860:4860::8888]',
+		'[64:ff9b::808:808]',
+		'[::ffff:808:808]',
+		'192.0.3.1',
+		'203.0.114.1',
+	])('allows %s', (hostname) => {
 		expect(isBlockedHost(hostname)).toBe(false);
 	});
 });

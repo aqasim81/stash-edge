@@ -12,8 +12,11 @@ const USER_AGENT = 'StashBot/1.0';
 /** Statuses that carry a `Location` to follow. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** True for an IPv4 address (as numbers) in a private, loopback, link-local, shared, benchmark, multicast or reserved range. */
-function isBlockedIpv4([a, b]: number[]): boolean {
+/**
+ * True for an IPv4 address (as numbers) in a private, loopback, link-local, shared, benchmark, documentation,
+ * multicast or reserved range.
+ */
+function isBlockedIpv4([a, b, c]: number[]): boolean {
 	return (
 		a === 0 || // 0.0.0.0/8
 		a === 10 || // 10/8
@@ -23,7 +26,10 @@ function isBlockedIpv4([a, b]: number[]): boolean {
 		(a === 169 && b === 254) || // 169.254/16
 		(a === 172 && (b & 0xf0) === 16) || // 172.16/12
 		(a === 192 && b === 168) || // 192.168/16
-		(a === 198 && (b & 0xfe) === 18) // 198.18/15
+		(a === 192 && b === 0 && (c === 0 || c === 2)) || // 192.0.0/24 special, 192.0.2/24 documentation
+		(a === 198 && (b & 0xfe) === 18) || // 198.18/15
+		(a === 198 && b === 51 && c === 100) || // 198.51.100/24 documentation
+		(a === 203 && b === 0 && c === 113) // 203.0.113/24 documentation
 	);
 }
 
@@ -58,23 +64,24 @@ function lastIpv4(groups: number[]): number[] {
 	return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
 }
 
-/** True for an IPv6 address in a blocked range, including IPv4-mapped, IPv4-compatible and NAT64 forms of blocked IPv4. */
+/**
+ * True for an IPv6 address that must not be fetched. Deny by default: only global unicast `2000::/3` passes, minus
+ * 6to4 `2002::/16`, Teredo `2001::/32` and documentation `2001:db8::/32` and `3fff::/20`. IPv4-mapped `::ffff:a.b.c.d` and NAT64
+ * `64:ff9b::/96` are decided by their IPv4 address.
+ */
 function isBlockedIpv6(groups: number[]): boolean {
 	const [g0, g1] = groups;
-	const zeroUpTo = (n: number): boolean => groups.slice(0, n).every((g) => g === 0);
-	if (zeroUpTo(6)) return true; // ::, ::1 and IPv4-compatible ::a.b.c.d
-	if (zeroUpTo(5) && groups[5] === 0xffff) return isBlockedIpv4(lastIpv4(groups)); // ::ffff:a.b.c.d
-	if (g0 === 0x64 && g1 === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) return isBlockedIpv4(lastIpv4(groups)); // 64:ff9b::/96
-	return (
-		(g0 & 0xfe00) === 0xfc00 || // fc00::/7 unique local
-		(g0 & 0xffc0) === 0xfe80 || // fe80::/10 link-local
-		(g0 & 0xff00) === 0xff00 // ff00::/8 multicast
-	);
+	const zeroFrom = (from: number, to: number): boolean => groups.slice(from, to).every((g) => g === 0);
+	if (zeroFrom(0, 5) && groups[5] === 0xffff) return isBlockedIpv4(lastIpv4(groups)); // ::ffff:a.b.c.d
+	if (g0 === 0x64 && g1 === 0xff9b && zeroFrom(2, 6)) return isBlockedIpv4(lastIpv4(groups)); // 64:ff9b::/96
+	if ((g0 & 0xe000) !== 0x2000) return true; // outside 2000::/3: ::, ::1, fc00::/7, fe80::/10, ff00::/8 and the rest
+	return g0 === 0x2002 || (g0 === 0x2001 && (g1 === 0 || g1 === 0xdb8)) || (g0 & 0xfff0) === 0x3ff0; // 3fff::/20 documentation
 }
 
 /**
  * True if a URL hostname (`url.hostname`, IPv6 in brackets) must not be fetched: `localhost`, `*.localhost`
- * or an IP literal in a private, loopback, link-local or reserved range. Names are not resolved (no DNS).
+ * or an IP literal in a private, loopback, link-local, documentation or reserved range (IPv6: anything but global
+ * unicast). Names are not resolved (no DNS).
  */
 export function isBlockedHost(hostname: string): boolean {
 	const host = hostname.toLowerCase().replace(/\.$/, '');

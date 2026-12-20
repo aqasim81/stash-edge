@@ -273,8 +273,12 @@ the pull request. A decision marked OPEN stopped the run.
 12. **Ship: a malformed redirect `Location` throws `NonRetryableError('bad_redirect')`** (reviewer suggestion, with a
     test). Alternative: let `new URL` throw a plain error, which the step retries for nothing.
 13. **Ship: reviewer suggestions not taken in this change** go to Follow-ups in the pull request: a timeout on the
-    siteverify fetch (older code), blocking 6to4 `2002::/16`, `192.0.0.0/24` and the documentation ranges, and a
-    clearer message when the Turnstile script has not loaded.
+    siteverify fetch (older code) and a clearer message when the Turnstile script has not loaded.
+14. **Ship: IPv6 deny by default** (security-guidance plugin finding, with tests): only global unicast `2000::/3`
+    passes, minus 6to4 `2002::/16`, Teredo `2001::/32` and documentation `2001:db8::/32`; IPv4-mapped and NAT64
+    `64:ff9b::/96` are decided by their IPv4 address. IPv4 also blocks `192.0.0.0/24` and the documentation ranges.
+    Alternative: the blocklist of named IPv6 ranges, which let transition prefixes carry a private IPv4. The plugin's
+    other point, a DNS lookup before each hop, stays as Auto-decision 1.
 
 ## Build notes
 
