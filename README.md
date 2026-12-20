@@ -88,6 +88,31 @@ npm run dev
 | `npm run check`     | types, lint and format |
 | `npm run eval`      | AI summary evaluation  |
 
+## Deploy
+
+`wrangler.jsonc` has two environments, each with its own D1 database, queue, dead letter queue, Workflow and rate
+limiter counters:
+
+| Environment  | Worker               | URL                                                                                        | Data                                               |
+| ------------ | -------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `production` | `stash-edge`         | [stash-edge.aqasim81.workers.dev](https://stash-edge.aqasim81.workers.dev)                 | D1 `my-stash`, queue `stash-links`                 |
+| `staging`    | `stash-edge-staging` | [stash-edge-staging.aqasim81.workers.dev](https://stash-edge-staging.aqasim81.workers.dev) | D1 `my-stash-staging`, queue `stash-links-staging` |
+
+GitHub Actions deploys every push to `main` after the `check` job passes: the `deploy` job applies the D1 migrations
+and runs `wrangler deploy --env production`; next to it, `deploy-staging` does the same with `--env staging`. A deploy
+by hand is `npm run deploy`, which also uses `--env production`. The top level of `wrangler.jsonc` is a copy of
+production and is only used by local dev and the tests.
+
+## Previews
+
+Every pull request gets its own preview (Workers Previews) named `pr-<n>`, at
+`https://pr-<n>-stash-edge-staging.aqasim81.workers.dev`. The `preview` job builds it after `check` passes and
+shows the URL in its job summary; when the pull request is closed, `preview-cleanup` deletes it.
+
+A preview runs the pull request's code on the staging data, never on production: D1 `my-stash-staging`, queue
+`stash-links-staging` and Workflow `process-link-staging`. Previews do not consume queues, so links saved in a preview
+are processed by the deployed staging Worker, which runs `main`'s code.
+
 ## How it was built
 
 Built with Claude Code under a written harness: [CLAUDE.md](CLAUDE.md) sets the rules (one milestone at a time,

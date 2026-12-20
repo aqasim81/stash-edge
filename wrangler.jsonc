@@ -67,4 +67,104 @@
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
 	 */
 	// "services": [  {   "binding": "MY_SERVICE",   "service": "my-service"  } ]
+	/**
+	 * Environments (issue 13). Bindings are not inherited, so each environment declares all of them, with the same
+	 * binding names. The top level above is an exact copy of production: local dev and tests use it, and a bare
+	 * `wrangler deploy` still deploys the production config. Always deploy with `--env production` or `--env staging`.
+	 * https://developers.cloudflare.com/workers/wrangler/environments/
+	 */
+	"env": {
+		"production": {
+			"name": "stash-edge",
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "my-stash",
+					"database_id": "596503a5-2c20-4867-a2e3-7afa6a5982ee",
+					"migrations_dir": "migrations",
+				},
+			],
+			"ratelimits": [
+				{
+					"name": "SAVE_LIMITER",
+					"namespace_id": "1001",
+					"simple": { "limit": 20, "period": 60 },
+				},
+			],
+			"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
+			"queues": {
+				"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links" }],
+				"consumers": [
+					{
+						"queue": "stash-links",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"dead_letter_queue": "stash-links-dlq",
+					},
+				],
+			},
+		},
+		/**
+		 * Staging: its own D1, queue, DLQ, Workflow and rate limiter counters. Deployed from main by CI; its consumer
+		 * and Workflow also process links saved in pull request previews.
+		 */
+		"staging": {
+			"name": "stash-edge-staging",
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "my-stash-staging",
+					"database_id": "ef9e2f5e-9074-4346-af27-de90377d9b42",
+					"migrations_dir": "migrations",
+				},
+			],
+			"ratelimits": [
+				{
+					"name": "SAVE_LIMITER",
+					"namespace_id": "1002",
+					"simple": { "limit": 20, "period": 60 },
+				},
+			],
+			"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
+			"queues": {
+				"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],
+				"consumers": [
+					{
+						"queue": "stash-links-staging",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"dead_letter_queue": "stash-links-staging-dlq",
+					},
+				],
+			},
+			/**
+			 * Workers Previews, one per pull request (`wrangler preview --env staging --name pr-<n>`). Previews do not
+			 * inherit the environment's bindings; they use the staging resources and never consume the queue.
+			 * https://developers.cloudflare.com/workers/previews/configuration/
+			 */
+			"previews": {
+				"d1_databases": [
+					{
+						"binding": "DB",
+						"database_name": "my-stash-staging",
+						"database_id": "ef9e2f5e-9074-4346-af27-de90377d9b42",
+						"migrations_dir": "migrations",
+					},
+				],
+				"ratelimits": [
+					{
+						"name": "SAVE_LIMITER",
+						"namespace_id": "1002",
+						"simple": { "limit": 20, "period": 60 },
+					},
+				],
+				"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
+				"queues": {
+					"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],
+				},
+			},
+		},
+	},
 }
