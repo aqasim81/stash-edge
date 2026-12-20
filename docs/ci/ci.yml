@@ -51,8 +51,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      # --passWithNoTests: main has no tests until issue #1; once tests exist the flag changes nothing.
-      - run: npx vitest run --passWithNoTests
+      - run: npx vitest run
 
   # The actions are pinned to commit SHAs in every job that holds a Cloudflare token. The token is only in the
   # environment of the wrangler steps, never of npm ci and its install scripts. On main that keeps the token from

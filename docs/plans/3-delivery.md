@@ -101,7 +101,7 @@ are allowed in `previews`.
   - `docs/ci/ci.yml` (new): the proposed `.github/workflows/ci.yml`, a full file Ahmad copies:
     - `on.pull_request.types: [opened, synchronize, reopened, closed]`. A comment says that a `closed` event cancels a
       still-running `preview` run of the same pull request (top-level concurrency), which is harmless.
-    - `check`: same name, same steps (`npm ci`, `npm run check`, `npx vitest run --passWithNoTests`); its only new
+    - `check`: same name, same steps (`npm ci`, `npm run check`, `npx vitest run`; code review dropped the stale `--passWithNoTests`); its only new
       condition is `if: github.event.action != 'closed'` (it still runs on every push and on opened, synchronize,
       reopened).
     - `deploy` (main, after `check`, Environment `production`, gate `vars.DEPLOY_ENABLED == 'true'` kept as today):
