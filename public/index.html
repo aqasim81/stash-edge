@@ -23,37 +23,6 @@
 		<p id="status" class="muted"></p>
 		<ul id="links"></ul>
 
-		<script>
-			/** Shortcut for document.getElementById. */
-			const $ = (id) => document.getElementById(id);
-
-			/** Loads the saved links and shows them as a list. */
-			async function loadLinks() {
-				const { links } = await (await fetch('/api/links')).json();
-				$('links').replaceChildren(
-					...links.map((l) => {
-						const li = document.createElement('li');
-						li.textContent = `${l.title ?? l.url} (${l.status})`
-						return li;
-					}),
-				);
-			}
-
-			// Save form: sends the URL to the API, then reloads the list.
-			$('save').addEventListener('submit', async (event) => {
-				event.preventDefault();
-				const res = await fetch('/api/links', {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ url: $('url').value, token: turnstile.getResponse() }),
-				});
-				const body = await res.json();
-				$('status').textContent = res.ok ? 'Saved.' : `Error: ${body.error}`;
-				turnstile.reset();
-				await loadLinks();
-			});
-
-			loadLinks();
-		</script>
+		<script type="module" src="/app.js"></script>
 	</body>
 </html>

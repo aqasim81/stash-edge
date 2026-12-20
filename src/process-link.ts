@@ -1,5 +1,6 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-import { NonRetryableError } from 'cloudflare:workflows';
+import { fetchPage } from './fetch-page';
+import { log } from './log';
 
 /** The queue message and Workflow params for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
@@ -17,28 +18,30 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
 			const title = await step.do(
 				'fetch title',
 				{ retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' }, timeout: '30 seconds' },
-				async () => fetchTitle(url),
+				() => fetchTitle(url),
 			);
 
 			await step.do('mark done', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ? WHERE id = ?").bind(title, linkId).run();
+				log('info', 'link_done', { linkId });
 			});
 		} catch (e) {
-			await step.do('mark failed', async () => {
-				await this.env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?")
-					.bind((e as Error).message, linkId)
-					.run();
-			});
+			const error = (e as Error).message;
+			await step.do(
+				'mark failed',
+				{ retries: { limit: 5, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' },
+				async () => {
+					await this.env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?").bind(error, linkId).run();
+					log('warn', 'link_failed', { linkId, error });
+				},
+			);
 		}
 	}
 }
 
-/** Fetches the page and returns its `<title>` (at most 200 chars) or null; a 4xx is not retried. */
-async function fetchTitle(url: string): Promise<string | null> {
-	const res = await fetch(url, { headers: { 'user-agent': 'StashBot/1.0' } });
-	if (res.status >= 400 && res.status < 500) throw new NonRetryableError(`HTTP ${res.status}`);
-	if (!res.ok) throw new Error(`HTTP ${res.status}`);
-	const html = await res.text();
+/** Fetches the page (SSRF-checked, at most 512 KB) and returns its `<title>` (at most 200 chars) or null. */
+export async function fetchTitle(url: string): Promise<string | null> {
+	const html = await fetchPage(url);
 	const match = html.match(/<title[^>]*>([^<]*)<\/title>/i);
 	return match ? match[1].trim().slice(0, 200) : null;
 }

@@ -19,8 +19,8 @@ each with a real job, following Cloudflare's reference architectures and best pr
 | ----- | ------------------------------------------------------------------- | -------- | -------------------- |
 | 1-6   | Setup, Worker, D1, Turnstile, Rate Limiting, Queues, Workflows      | done     |                      |
 | 6b    | Safety net: tests for 1 to 6, first commit, first deploy            | done     | 1 Foundation         |
-| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs | NEXT     | 1 Foundation         |
-| 13    | Delivery: previews (Workers Previews), staging + production         | to do    | 1 Foundation         |
+| 6c    | Platform fixes: createBatch, DLQ, Logs + Traces + Issues, JSON logs | done     | 1 Foundation         |
+| 13    | Delivery: previews (Workers Previews), staging + production         | NEXT     | 1 Foundation         |
 | 7     | Browser Run + R2                                                    | to do    | 2 Content + AI       |
 | 8     | Workers AI + AI Gateway                                             | to do    | 2 Content + AI       |
 | 9     | Vectorize + KV                                                      | to do    | 3 Search + quality   |
@@ -60,8 +60,16 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 | 6b        | Before 6b's pull request merges: the CI/CD secrets above and `gh variable set DEPLOY_ENABLED --body true`, so the merge runs the `deploy` job (migrations, then deploy). If it is set later, the first deploy happens on the next push to `main`                                       |                                                                                                                                                                                                                                                  |
 | 6b        | After the first deploy: `npx wrangler secret put TURNSTILE_SECRET`, paste the always-pass test secret `1x0000000000000000000000000000000AA` (real keys in milestone 12). Save returns 403 until this is done                                                                           |                                                                                                                                                                                                                                                  |
 | 6b        | Open the live URL, save a link and check it reaches `done`. If README.md has no live URL yet, add it there and in the 6b section below                                                                                                                                                 |                                                                                                                                                                                                                                                  |
+| 6c        | Dead letter queue `stash-links-dlq`: checked or created by the 6c build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here)                                                                                                                    | done (2026-12-20, MCP GET: missing; MCP POST created `stash-links-dlq`, id `5ec54a0fe31940ba874936dfed794570`, retention 86400 s)                                                                                                                |
+| 6c        | Locally: `npm run dev`, save a link in the page (shows `Saved.`); stop the dev server and save again, an error shows instead of hanging                                                                                                                                                |                                                                                                                                                                                                                                                  |
+| 6c        | After the CI deploy: Workers & Pages → stash-edge → Observability: save a link, check the JSON log lines (`link_saved`, `link_done`), one trace, and that Issues is on; Queues → `stash-links-dlq` exists. If the deploy rejects `issues` or `traces` on Workers Free, note it         |                                                                                                                                                                                                                                                  |
+| 6c        | Dead letters: Queues → `stash-links-dlq` → Messages, re-send to `stash-links` by hand; messages stay at most 24 hours on Workers Free                                                                                                                                                  |                                                                                                                                                                                                                                                  |
 
-### 6c. Platform fixes (right after 6b)
+### 6c. Platform fixes (right after 6b): done (#2)
+
+Done: all items below, each with a test (`test/queue.test.ts`, `test/fetch-page.test.ts`, `test/links.test.ts`,
+`test/process-link.test.ts`, `test/log.test.ts`, `test/reply.test.ts`, `test/config.test.ts`). New modules:
+`src/log.ts`, `src/fetch-page.ts`, `public/app.js`, `public/reply.js`. Remote DLQ created through the MCP server.
 
 - Queue consumer: `createBatch()` for the batch; remove the create + get workaround; keep the test for repeated delivery.
   The retry test in `test/queue.test.ts` fakes `create` and asserts its message; adapt its fake to `createBatch()`.
@@ -106,6 +114,24 @@ Write one line per decision: what, why, what the alternative was. These are the 
   fetch, a 500 on a bad siteverify reply, links stuck at `queued` or `processing`, and the form hanging on a reply that
   is not JSON. 6c already touches the queue, the Workflow and the handlers, and runs next. Alternative: a separate
   bug-fix issue after 6c.
+- `createBatch` object form, duplicates by error code (#2): one call per batch, no extra `get`; codes `10405`/`10415`
+  mean "already started" and are acked; a message with another error code is retried on its own. Alternative:
+  `create` + `get` per message (the old workaround), or the deprecated array form, which hides duplicates silently.
+- A thrown `createBatch` retries the batch with a delay (#2): `retryAll({ delaySeconds })`, 30 s × 2^(attempts−1), at
+  most 300 s, so a 429 from the creation rate limit can clear before the 3 deliveries are used up. Alternative:
+  rethrow, which retries at once and can send the batch to the DLQ quickly.
+- SSRF check in the app for IP literals and `localhost` on every redirect hop, no DNS lookup (#2): deployed Workers
+  already refuse hostnames that resolve to private addresses (error 1016), and `node:dns` needs `nodejs_compat`.
+  Alternative: a DoH lookup to 1.1.1.1 before each hop (one more outside call, still open to DNS rebinding).
+- The 512 KB page cap truncates, not fails (#2): the `<title>` is near the top, so a big page still gets a title.
+  Alternative: fail the link when the page is larger.
+- A failed queue send answers 201 with a `failed` link (#2): the row exists and the page shows why. Alternative: remove
+  the row and answer 503 so the user can try again (re-saving a `failed` link is a follow-up).
+- Page script as ES modules in `public/` (#2): `readReply` is unit tested in the Workers test pool without a DOM.
+  Alternative: keep the inline script and test it only by hand.
+- `log()` takes only primitive fields (#2): the type system stops `env` or an object with secrets from being logged.
+- Traces sampled at 10% (#2): enough for a demo trace while staying inside the Free plan's 0.5 GB a day. Alternative:
+  100% while traffic is tiny.
 
 - CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
   merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.
@@ -130,7 +156,7 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - Workflow id = link id: a repeated queue delivery cannot start a second run for the same link (at-least-once delivery made harmless).
 - D1 as the source of truth for links (relational, one table, SQL for listing and the digest); KV only as a cache.
 - 4xx from a site is a NonRetryableError: retrying a 403 or 404 only wastes time and money.
-- createBatch in the queue consumer instead of create + get: it skips existing ids, so duplicates are harmless with fewer calls (Rules of Workflows).
+- createBatch in the queue consumer instead of create + get: existing ids come back as error codes, not throws, so duplicates are harmless with fewer calls (Rules of Workflows).
 - Dead letter queue after 3 failed deliveries: failed messages are kept for inspection and replay instead of being dropped.
 - One service per Workflow step, fixed R2 keys and Vectorize upsert: every step is safe to repeat; screenshots and page text
   go to R2 and steps return only keys, because step results are limited to 1 MiB.
@@ -142,9 +168,12 @@ Write one line per decision: what, why, what the alternative was. These are the 
 
 ## Demo script (fill in as milestones land)
 
-0. Run `npm test -- --run`: 30 offline tests cover save (201/200/400/403/429), list, queue consumer and Workflow.
+0. Run `npm test -- --run`: about 100 offline tests cover save (201/200/400/403/429), list, queue consumer, Workflow,
+   the SSRF check and the 512 KB cap.
 1. Save a link on https://stash-edge.aqasim81.workers.dev: show the instant 201 and the status moving queued,
    processing, done.
+   1a. Workers & Pages → stash-edge → Observability: the JSON log lines of that save (`link_saved`, `link_done`, filter by
+   `linkId`) and one trace through the queue and the Workflow; Queues → `stash-links-dlq` for dead letters.
 2. Show the summary and screenshot.
 3. Search in plain words.
 4. Open AI Gateway: logs and cost of the AI calls.
