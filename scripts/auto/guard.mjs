@@ -37,7 +37,7 @@
 /* global process, console -- a Node script; the ESLint config only declares Worker globals */
 import { execSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 const ISSUE = process.env.RUNNER_ISSUE ?? '';
 const BRANCH_RE = new RegExp(`^feat/${ISSUE}-[\\w.+-]+$`);
@@ -60,6 +60,7 @@ const PROGRAMS = new Set([
 	'curl',
 	'kill',
 	'pkill',
+	'rm',
 	// read only, no options that write or recurse
 	'echo',
 	'printf',
@@ -832,6 +833,22 @@ function pathWords(program, args) {
 	return out;
 }
 
+/**
+ * Allows `rm [-f] <one file>` under src/, test/, public/ or docs/ of the project: a session can remove a file it made
+ * by mistake (it can already overwrite those files with Write). No other options, no globs, no .., one path only.
+ */
+function checkRm(args, argTokens) {
+	if (argTokens.some((t) => t.glob)) throw new Blocked('rm: no globs or braces; name one file');
+	const paths = args[0] === '-f' ? args.slice(1) : args;
+	if (paths.length !== 1 || paths[0].startsWith('-')) throw new Blocked('rm: only `rm [-f] <one file>`');
+	const p = paths[0];
+	if (p.split('/').includes('..') || p.endsWith('/')) throw new Blocked(`rm ${p}: no .. and no folders`);
+	const rel = relative(projectDir(), resolve(CWD.dir, p));
+	if (!/^(src|test|public|docs)\/[^/]/.test(rel) || rel.startsWith('..')) {
+		throw new Blocked(`rm ${p}: only files under src/, test/, public/ or docs/`);
+	}
+}
+
 /** Checks `set`: only errexit, nounset, xtrace, verbose and pipefail; never allexport (-a). */
 function checkSet(args) {
 	for (let i = 0; i < args.length; i++) {
@@ -899,6 +916,7 @@ function checkSegment({ tokens, redirects }) {
 		return;
 	}
 	if (program === 'set') return checkSet(args);
+	if (program === 'rm') return checkRm(args, argTokens);
 	if (program === 'printf' && args.some((a) => /^-v/.test(a))) throw new Blocked('printf -v (sets variables)');
 	if (program === 'grep') checkGrep(args);
 	if (program === 'curl') checkCurl(args);
