@@ -2,19 +2,41 @@ import { createExecutionContext, createMessageBatch, getQueueResult, introspectW
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LinkMessage } from '../src/process-link';
-import { expectOnlySiteverify, handler, insertLink, makeTestEnv, mockSiteverify } from './helpers';
+import { expectOnlySiteverify, handler, insertLink, loggedLines, makeTestEnv, mockSiteverify, spyOnConsole } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-/** Builds a batch from the `stash-links` queue with one message per body. */
-function makeBatch(bodies: LinkMessage[], prefix: string): MessageBatch<LinkMessage> {
+/** Builds a batch from the `stash-links` queue with one message per body, each delivered `attempts` times so far. */
+function makeBatch(bodies: LinkMessage[], prefix: string, attempts = 1): MessageBatch<LinkMessage> {
 	return createMessageBatch<LinkMessage>(
 		'stash-links',
-		bodies.map((body, i) => ({ id: `${prefix}-${i}`, timestamp: new Date(), attempts: 1, body })),
+		bodies.map((body, i) => ({ id: `${prefix}-${i}`, timestamp: new Date(), attempts, body })),
 	);
 }
+
+/** The result type of `createBatch` (object form). */
+type BatchResult = WorkflowBatchCreateResult;
+
+/** A fake Workflow binding with only `createBatch` (no `create` or `get`), answering with `result` or rejecting. */
+function fakeWorkflow(result: BatchResult | Error) {
+	const createBatch = vi.fn((_options: { instances: { id?: string; params?: LinkMessage }[] }) =>
+		result instanceof Error ? Promise.reject(result) : Promise.resolve(result),
+	);
+	return { binding: { createBatch } as unknown as Env['PROCESS_LINK'], createBatch };
+}
+
+/** A test env whose `PROCESS_LINK` is the given fake. */
+function envWith(binding: Env['PROCESS_LINK']): Env {
+	return { ...makeTestEnv().env, PROCESS_LINK: binding };
+}
+
+/** Two messages for the fake-binding tests. */
+const twoMessages: LinkMessage[] = [
+	{ linkId: 'fake-a', url: 'https://example.com/fake-a' },
+	{ linkId: 'fake-b', url: 'https://example.com/fake-b' },
+];
 
 /** Runs the queue handler on a batch and returns what it acked and retried. */
 async function runQueue(batch: MessageBatch<LinkMessage>, testEnv: Env): Promise<QueueResult> {
@@ -75,22 +97,112 @@ describe('queue consumer', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('does not ack a message when the Workflow cannot be created or found, so the batch is retried', async () => {
+	it('starts two instances for a batch of two messages and acks both', async () => {
 		const fetchSpy = mockSiteverify(true);
-		const fakeWorkflow = {
-			create: vi.fn(() => Promise.reject(new Error('workflows unavailable'))),
-			get: vi.fn(() => Promise.reject(new Error('instance not found'))),
-		};
-		const testEnv: Env = { ...makeTestEnv().env, PROCESS_LINK: fakeWorkflow as unknown as Env['PROCESS_LINK'] };
-		const batch = makeBatch([{ linkId: 'queue-retry-1', url: 'https://example.com/queue-retry' }], 'retry');
-		const ctx = createExecutionContext();
+		const messages = [
+			{ linkId: 'queue-two-1', url: 'https://example.com/queue-two-1' },
+			{ linkId: 'queue-two-2', url: 'https://example.com/queue-two-2' },
+		];
+		for (const m of messages) await insertLink(m.linkId, m.url);
+		await using introspector = await introspectWorkflow(env.PROCESS_LINK);
+		await introspector.modifyAll(async (m) => {
+			await m.mockStepResult({ name: 'fetch title' }, 'Queue two');
+		});
 
-		await expect(handler.queue(batch, testEnv, ctx)).rejects.toThrow('workflows unavailable');
+		const result = await runQueue(makeBatch(messages, 'two'), makeTestEnv().env);
 
-		const result = await getQueueResult(batch, ctx);
-		expect(result.explicitAcks).toEqual([]);
-		expect(fakeWorkflow.create).toHaveBeenCalledTimes(1);
-		expect(fakeWorkflow.get).toHaveBeenCalledWith('queue-retry-1');
+		expect(result.explicitAcks).toEqual(['two-0', 'two-1']);
+		expect(result.retryMessages).toEqual([]);
+		expect(result.retryBatch.retry).toBe(false);
+		const instances = await introspector.get();
+		expect(instances).toHaveLength(2);
+		for (const instance of instances) await instance.waitForStatus('complete');
+		for (const m of messages) expect((await env.PROCESS_LINK.get(m.linkId)).id).toBe(m.linkId);
 		expectOnlySiteverify(fetchSpy, 0);
 	});
+
+	it('starts the whole batch with one createBatch call (no create, no get) and acks every message', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const fake = fakeWorkflow({ created: [], errors: [] });
+
+		const result = await runQueue(makeBatch(twoMessages, 'one-call'), envWith(fake.binding));
+
+		expect(fake.createBatch).toHaveBeenCalledTimes(1);
+		expect(fake.createBatch).toHaveBeenCalledWith({
+			instances: [
+				{ id: 'fake-a', params: { linkId: 'fake-a', url: 'https://example.com/fake-a' } },
+				{ id: 'fake-b', params: { linkId: 'fake-b', url: 'https://example.com/fake-b' } },
+			],
+		});
+		expect(result.explicitAcks).toEqual(['one-call-0', 'one-call-1']);
+		expect(result.retryMessages).toEqual([]);
+		expect(result.retryBatch.retry).toBe(false);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('retries only the message whose createBatch entry has an unexpected error code, acks the other, and logs an error', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const fake = fakeWorkflow({ created: [], errors: [{ index: 0, id: 'fake-a', code: 10001, message: 'internal error' }] });
+
+		const result = await runQueue(makeBatch(twoMessages, 'odd-code'), envWith(fake.binding));
+
+		expect(result.retryMessages).toEqual([{ msgId: 'odd-code-0' }]);
+		expect(result.explicitAcks).toEqual(['odd-code-1']);
+		expect(result.retryBatch.retry).toBe(false);
+		const errors = loggedLines(spies.error);
+		expect(errors.length).toBeGreaterThan(0);
+		expect(errors.every((line) => line.level === 'error')).toBe(true);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('treats error codes 10405 (exists) and 10415 (earlier in the batch) as already started: both acked, none retried', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const fake = fakeWorkflow({
+			created: [],
+			errors: [
+				{ index: 0, id: 'fake-a', code: 10405, message: 'instance already exists' },
+				{ index: 1, id: 'fake-b', code: 10415, message: 'duplicate id in batch' },
+			],
+		});
+
+		const result = await runQueue(makeBatch(twoMessages, 'dupes'), envWith(fake.binding));
+
+		expect(result.explicitAcks).toEqual(['dupes-0', 'dupes-1']);
+		expect(result.retryMessages).toEqual([]);
+		expect(result.retryBatch.retry).toBe(false);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it.each([
+		[1, 30],
+		[2, 60],
+		[5, 300],
+	])(
+		'retries the whole batch when createBatch throws (attempts %i → delay %i s), acks nothing, and logs workflow_batch_failed',
+		async (attempts, delaySeconds) => {
+			const fetchSpy = mockSiteverify(true);
+			const spies = spyOnConsole();
+			const fake = fakeWorkflow(new Error('workflows unavailable'));
+			const batch = makeBatch(twoMessages, `thrown-${attempts}`, attempts);
+			const retryAll = vi.spyOn(batch, 'retryAll');
+			const acks = batch.messages.map((m) => vi.spyOn(m, 'ack'));
+			const retries = batch.messages.map((m) => vi.spyOn(m, 'retry'));
+			const ctx = createExecutionContext();
+
+			await expect(handler.queue(batch, envWith(fake.binding), ctx)).resolves.toBeUndefined();
+
+			const result = await getQueueResult(batch, ctx);
+			expect(fake.createBatch).toHaveBeenCalledTimes(1);
+			expect(result.explicitAcks).toEqual([]);
+			expect(result.retryBatch.retry).toBe(true);
+			expect(retryAll).toHaveBeenCalledTimes(1);
+			expect(retryAll).toHaveBeenCalledWith({ delaySeconds });
+			// Batch-level retryAll and per-message ack()/retry() are never both used in one run.
+			for (const spy of [...acks, ...retries]) expect(spy).not.toHaveBeenCalled();
+			const events = [...loggedLines(spies.error), ...loggedLines(spies.warn), ...loggedLines(spies.log)].map((l) => l.event);
+			expect(events).toContain('workflow_batch_failed');
+			expectOnlySiteverify(fetchSpy, 0);
+		},
+	);
 });

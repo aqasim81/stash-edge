@@ -4,13 +4,21 @@ import {
 	IncomingRequest,
 	type Link,
 	callFetch,
+	type SiteverifyMode,
+	consoleText,
 	countLinks,
 	expectOnlySiteverify,
+	loggedEvents,
 	makeRefusingTestEnv,
 	makeTestEnv,
+	mockFetch,
 	mockSiteverify,
 	postLink,
+	spyOnConsole,
 } from './helpers';
+
+/** A token value that must never show up in a log line. */
+const SECRET_TOKEN = 'tok-do-not-log-7f3a9c';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -113,6 +121,90 @@ describe('POST /api/links', () => {
 		expect(await countLinks()).toBe(before);
 		expect(t.send).not.toHaveBeenCalled();
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it.each([
+		['the siteverify fetch fails (network error)', 'network_error'],
+		['siteverify answers text/html "oops" (not JSON)', 'not_json'],
+		['siteverify answers 500 with JSON {}', 'server_error'],
+	] as [string, SiteverifyMode][])('returns 403 bot_check_failed, not 500, when %s, and writes nothing', async (_name, mode) => {
+		const fetchSpy = mockFetch(mode);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		const url = `https://example.com/siteverify-${mode}`;
+
+		const res = await postLink(t.env, { url, token: SECRET_TOKEN });
+
+		expect(res.status).toBe(403);
+		expect(await res.json()).toEqual({ error: 'bot_check_failed' });
+		expect(await findByUrl(url)).toBeNull();
+		expect(t.send).not.toHaveBeenCalled();
+		for (const line of consoleText(spies)) {
+			expect(line).not.toContain('test-secret');
+			expect(line).not.toContain(SECRET_TOKEN);
+		}
+		expectOnlySiteverify(fetchSpy, 1);
+	});
+
+	it.each([
+		['the siteverify fetch fails (network error)', 'network_error'],
+		['siteverify answers text/html "oops" (not JSON)', 'not_json'],
+	] as [string, SiteverifyMode][])('logs siteverify_error when %s', async (_name, mode) => {
+		mockFetch(mode);
+		const spies = spyOnConsole();
+
+		await postLink(makeTestEnv().env, { url: `https://example.com/siteverify-log-${mode}`, token: SECRET_TOKEN });
+
+		expect(loggedEvents(spies)).toContain('siteverify_error');
+	});
+
+	it('logs link_saved for a new link', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+
+		const res = await postLink(makeTestEnv().env, { url: 'https://example.com/logged-save', token: SECRET_TOKEN });
+
+		expect(res.status).toBe(201);
+		expect(loggedEvents(spies)).toContain('link_saved');
+	});
+
+	it('never writes the Turnstile secret or the token to any console call', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+
+		await postLink(t.env, { url: 'https://example.com/no-secrets', token: SECRET_TOKEN });
+		await postLink(t.env, { url: 'https://example.com/no-secrets', token: SECRET_TOKEN });
+
+		const lines = consoleText(spies);
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) {
+			expect(line).not.toContain('test-secret');
+			expect(line).not.toContain(SECRET_TOKEN);
+		}
+		expectOnlySiteverify(fetchSpy, 2);
+	});
+
+	it('marks the new link failed with the reason when the queue send fails, and still answers 201', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const url = 'https://example.com/queue-send-fails';
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(201);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link.status).toBe('failed');
+		expect(link.error).toContain('queue down');
+		const row = await findByUrl(url);
+		expect(row?.id).toBe(link.id);
+		expect(row?.status).toBe('failed');
+		expect(row?.error).toContain('queue down');
+		expect(t.send).toHaveBeenCalledTimes(1);
+		expect(loggedEvents(spies)).toContain('queue_send_failed');
+		expectOnlySiteverify(fetchSpy, 1);
 	});
 
 	it('returns 429 too_many_requests when the limiter refuses, keyed on cf-connecting-ip', async () => {
