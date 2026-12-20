@@ -1,7 +1,13 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SITEVERIFY_TIMEOUT_MS } from '../src/turnstile';
 import {
 	IncomingRequest,
+	SITEVERIFY_URL,
+	allLoggedLines,
+	fetchedUrls,
+	insertLink,
+	updateFailingDb,
 	type Link,
 	callFetch,
 	type SiteverifyMode,
@@ -219,6 +225,125 @@ describe('POST /api/links', () => {
 		expect(await findByUrl('https://example.com/limited-429')).toBeNull();
 		expect(t.send).not.toHaveBeenCalled();
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
+/** Counts the rows stored for a URL. */
+async function countByUrl(url: string): Promise<number> {
+	const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM links WHERE url = ?').bind(url).first<{ n: number }>();
+	return row?.n ?? 0;
+}
+
+describe('POST /api/links: re-saving a failed link', () => {
+	it('queues a failed link again under a new id: 200, queued, error null, one row, link_requeued logged', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const url = 'https://example.com/requeue-failed';
+
+		const first = await postLink(t.env, { url, token: 'ok' });
+		expect(first.status).toBe(201);
+		const { link: failed } = await first.json<{ link: Link }>();
+		expect(failed.status).toBe('failed');
+
+		const second = await postLink(t.env, { url, token: 'ok' });
+
+		expect(second.status).toBe(200);
+		const { link } = await second.json<{ link: Link }>();
+		expect(link.status).toBe('queued');
+		expect(link.error).toBeNull();
+		expect(link.url).toBe(url);
+		expect(link.id).not.toBe(failed.id);
+		expect(t.send).toHaveBeenCalledTimes(2);
+		expect(t.send).toHaveBeenLastCalledWith({ linkId: link.id, url });
+		expect(await countByUrl(url)).toBe(1);
+		const row = await findByUrl(url);
+		expect(row?.id).toBe(link.id);
+		expect(row?.status).toBe('queued');
+		const requeued = allLoggedLines(spies).filter((line) => line.event === 'link_requeued');
+		expect(requeued).toHaveLength(1);
+		expect(requeued[0].linkId).toBe(link.id);
+		expectOnlySiteverify(fetchSpy, 2);
+	});
+
+	it('does not re-queue a done link: 200, unchanged, nothing sent', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const t = makeTestEnv();
+		const url = 'https://example.com/requeue-done';
+		await insertLink('requeue-done-1', url, '2020-01-01T00:00:00.000Z');
+		await env.DB.prepare("UPDATE links SET status = 'done', title = 'Done page' WHERE id = ?").bind('requeue-done-1').run();
+		const before = await findByUrl(url);
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link).toEqual(before);
+		expect(link.id).toBe('requeue-done-1');
+		expect(link.status).toBe('done');
+		expect(t.send).not.toHaveBeenCalled();
+		expect(await findByUrl(url)).toEqual(before);
+		expectOnlySiteverify(fetchSpy, 1);
+	});
+
+	it('answers 201 with the queued link, not 500, when the queue send fails and marking the row failed fails too', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const testEnv: Env = { ...t.env, DB: updateFailingDb() };
+		const url = 'https://example.com/mark-failed-error';
+
+		const res = await postLink(testEnv, { url, token: 'ok' });
+
+		expect(res.status).toBe(201);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link.status).toBe('queued');
+		expect((await findByUrl(url))?.status).toBe('queued');
+		const events = loggedEvents(spies);
+		expect(events).toContain('mark_failed_error');
+		expect(events).toContain('queue_send_failed');
+		expectOnlySiteverify(fetchSpy, 1);
+	});
+});
+
+describe('siteverify timeout', () => {
+	it('is 5 seconds', () => {
+		expect(SITEVERIFY_TIMEOUT_MS).toBe(5000);
+	});
+
+	it('passes AbortSignal.timeout(5000) as the signal of the siteverify fetch', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const timeout = vi.spyOn(AbortSignal, 'timeout');
+
+		const res = await postLink(makeTestEnv().env, { url: 'https://example.com/siteverify-signal', token: 'ok' });
+
+		expect(res.status).toBe(201);
+		expect(timeout).toHaveBeenCalledWith(5000);
+		const call = fetchSpy.mock.calls[fetchedUrls(fetchSpy).indexOf(SITEVERIFY_URL)];
+		expect(call).toBeDefined();
+		expect(call?.[1]?.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('answers 403 bot_check_failed when siteverify times out, writes nothing, and logs siteverify_error', async () => {
+		const fetchSpy = mockFetch('timeout');
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		const url = 'https://example.com/siteverify-timeout';
+
+		const res = await postLink(t.env, { url, token: SECRET_TOKEN });
+
+		expect(res.status).toBe(403);
+		expect(await res.json()).toEqual({ error: 'bot_check_failed' });
+		expect(await findByUrl(url)).toBeNull();
+		expect(t.send).not.toHaveBeenCalled();
+		expect(loggedEvents(spies)).toContain('siteverify_error');
+		for (const line of consoleText(spies)) {
+			expect(line).not.toContain('test-secret');
+			expect(line).not.toContain(SECRET_TOKEN);
+		}
+		expectOnlySiteverify(fetchSpy, 1);
 	});
 });
 

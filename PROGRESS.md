@@ -64,6 +64,7 @@ Remote commands Claude must not run. Claude adds them here; I run them.
 | 6c        | Locally: `npm run dev`, save a link in the page (shows `Saved.`); stop the dev server and save again, an error shows instead of hanging                                                                                                                                                |                                                                                                                                                                                                                                                  |
 | 6c        | After the CI deploy: Workers & Pages → stash-edge → Observability: save a link, check the JSON log lines (`link_saved`, `link_done`), one trace, and that Issues is on; Queues → `stash-links-dlq` exists. If the deploy rejects `issues` or `traces` on Workers Free, note it         |                                                                                                                                                                                                                                                  |
 | 6c        | Dead letters: Queues → `stash-links-dlq` → Messages, re-send to `stash-links` by hand; messages stay at most 24 hours on Workers Free                                                                                                                                                  |                                                                                                                                                                                                                                                  |
+| fu2 (#23) | No remote command. Locally: `npm run dev`, block `challenges.cloudflare.com` in the browser's devtools, reload, save a link: the page says "The bot check did not load. Reload the page and try again." and nothing is saved; unblock, reload, save: `Saved.`                          |                                                                                                                                                                                                                                                  |
 
 ### 6c. Platform fixes (right after 6b): done (#2)
 
@@ -83,6 +84,11 @@ Done: all items below, each with a test (`test/queue.test.ts`, `test/fetch-page.
   - a failed queue send marks the new link `failed` with the reason in `error`, instead of leaving it `queued`;
   - marking a link failed runs in its own `step.do()` with retries, so a temporary D1 error does not leave it `processing`;
   - the save form shows an error when the API answers with something other than JSON.
+- fu2 (#23), follow-ups from #2, each with a test: a link whose message fails its last delivery (and goes to
+  `stash-links-dlq`) is marked `failed`, not left `queued`; a `failed` link saved again is queued again under a new id
+  (200); the siteverify call times out after 5 s (403); the form says "The bot check did not load. Reload the page and
+  try again." when the Turnstile script did not load; the name-only limit of the SSRF check is written down in
+  `src/fetch-page.ts`. New modules: `src/link-status.ts`, `public/bot-check.js`.
 
 ### 6b. Safety net (do this first)
 
@@ -132,6 +138,20 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - `log()` takes only primitive fields (#2): the type system stops `env` or an object with secrets from being logged.
 - Traces sampled at 10% (#2): enough for a demo trace while staying inside the Free plan's 0.5 GB a day. Alternative:
   100% while traffic is tiny.
+- Last delivery marks the row, the DLQ keeps the message (#23): on the delivery with `attempts > max_retries` a
+  failing message marks its `queued` row `failed` (`delivery_failed: ...`) and is still retried, so it lands in
+  `stash-links-dlq` for inspection and replay. Alternative: a consumer on `stash-links-dlq` that marks the rows, which
+  also covers a crashed consumer but takes the messages out of the DLQ.
+- Re-saving a `failed` link queues it again under a new id (#23): answers 200 like any saved URL. A new id, because
+  Workflow instance ids stay taken for the retention period after the instance ends. Alternatives: keep the id and
+  `restart()` the old instance, or an `attempt` column for the Workflow id (a migration).
+- Siteverify times out after 5 s (#23): `AbortSignal.timeout(5000)`; a timeout is a failed bot check (403), not a
+  hanging save. Alternative: no timeout, the save waits as long as the runtime lets the fetch run.
+- The page checks that Turnstile loaded before it saves (#23): a clear message instead of "Could not reach the
+  server.". Alternative: send the save without a token and show the API's `bot_check_failed`.
+- SSRF check stays name-only, the limit is written down (#23): deployed Workers refuse names that resolve to private
+  addresses; the day the Worker gets private network reach, resolve then check every address before each hop.
+  Alternative: a DoH lookup now (one more outside call per hop, still open to DNS rebinding).
 
 - CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
   merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.

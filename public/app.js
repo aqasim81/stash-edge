@@ -1,3 +1,4 @@
+import { readBotToken, resetBotCheck } from './bot-check.js';
 import { readReply } from './reply.js';
 
 /** Shortcut for document.getElementById. */
@@ -25,21 +26,23 @@ async function loadLinks() {
 	}
 }
 
-/** Sends the URL to the API, shows the result, then reloads the list. */
+/** Sends the URL to the API, shows the result, then reloads the list; without a loaded bot check it sends nothing. */
 async function saveLink(event) {
 	event.preventDefault();
+	const bot = readBotToken(globalThis.turnstile);
+	if (!bot.ok) return showStatus(bot.message);
 	try {
 		const res = await fetch('/api/links', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ url: $('url').value, token: turnstile.getResponse() }),
+			body: JSON.stringify({ url: $('url').value, token: bot.token }),
 		});
 		const reply = await readReply(res);
 		showStatus(reply.ok ? 'Saved.' : reply.message);
 	} catch {
 		showStatus('Could not reach the server.');
 	} finally {
-		turnstile.reset();
+		resetBotCheck(globalThis.turnstile);
 	}
 	await loadLinks();
 }

@@ -1,4 +1,5 @@
 import { json, notFound, badRequest } from './http';
+import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { log } from './log';
 import { verifyTurnstile } from './turnstile';
 import { normaliseUrl } from './url';
@@ -33,7 +34,8 @@ export default {
 	/**
 	 * Starts one `ProcessLink` Workflow per message (id = linkId) with a single `createBatch` call. A message whose
 	 * instance exists already is acked; one with another error is retried with a backoff.
-	 * If the call throws, the whole batch is retried with a backoff.
+	 * If the call throws, the whole batch is retried with a backoff. A message that fails on its last delivery first
+	 * marks its `queued` row `failed`, then is retried, so it still lands in the dead letter queue.
 	 */
 	async queue(batch, env): Promise<void> {
 		const instances = batch.messages.map(({ body: { linkId, url } }) => ({ id: linkId, params: { linkId, url } }));
@@ -41,35 +43,52 @@ export default {
 		try {
 			({ errors } = await env.PROCESS_LINK.createBatch({ instances }));
 		} catch (e) {
+			const error = (e as Error).message;
 			const delaySeconds = retryDelaySeconds(Math.max(...batch.messages.map((m) => m.attempts)));
-			log('error', 'workflow_batch_failed', { error: (e as Error).message, messages: batch.messages.length, delaySeconds });
+			log('error', 'workflow_batch_failed', { error, messages: batch.messages.length, delaySeconds });
+			for (const message of batch.messages) await markIfLastDelivery(env, message, error);
 			batch.retryAll({ delaySeconds });
 			return;
 		}
 
 		const failed = new Map(errors.filter((err) => !ALREADY_STARTED.has(err.code)).map((err) => [err.index, err]));
-		batch.messages.forEach((message, i) => {
+		for (const [i, message] of batch.messages.entries()) {
 			const err = failed.get(i);
 			if (err) {
 				const delaySeconds = retryDelaySeconds(message.attempts);
 				log('error', 'workflow_create_failed', { linkId: message.body.linkId, code: err.code, error: err.message, delaySeconds });
+				await markIfLastDelivery(env, message, `${err.code} ${err.message}`);
 				message.retry({ delaySeconds });
 			} else {
 				message.ack();
 			}
-		});
+		}
 	},
 } satisfies ExportedHandler<Env, LinkMessage>;
 
 /** `createBatch` error codes for an instance that already exists (10405) or appears earlier in the batch (10415). */
 const ALREADY_STARTED = new Set([10405, 10415]);
 
+/**
+ * On a message's last delivery (`attempts > QUEUE_MAX_RETRIES`), marks its `queued` row `failed` with the reason,
+ * because the retry that follows sends it to the dead letter queue. Earlier deliveries do nothing. Never throws.
+ */
+async function markIfLastDelivery(env: Env, message: Message<LinkMessage>, reason: string): Promise<void> {
+	if (message.attempts <= QUEUE_MAX_RETRIES) return;
+	const { linkId } = message.body;
+	await markQueuedLinkFailed(env.DB, linkId, `delivery_failed: ${reason}`);
+	log('error', 'link_dead_lettered', { linkId, attempts: message.attempts });
+}
+
 /** Delay before a failed batch or message is delivered again: 30 s × 2^(attempts − 1), at most 300 s. */
 function retryDelaySeconds(attempts: number): number {
 	return Math.min(30 * 2 ** Math.max(attempts - 1, 0), 300);
 }
 
-/** Saves a link: rate limit, Turnstile, URL check, then insert and queue it (201), or return the existing one (200). */
+/**
+ * Saves a link: rate limit, Turnstile, URL check, then insert and queue it (201), or return the existing one (200);
+ * an existing `failed` one is queued again first.
+ */
 async function addLink(request: Request, env: Env): Promise<Response> {
 	const ip = request.headers.get('cf-connecting-ip');
 	const { success } = await env.SAVE_LIMITER.limit({ key: ip ?? 'unknown' });
@@ -94,21 +113,41 @@ async function addLink(request: Request, env: Env): Promise<Response> {
 		.bind(id, url, new Date().toISOString())
 		.run();
 
-	// Only a new row is queued.
+	// A new row, or a `failed` one saved again, is queued; any other existing row is returned as it is.
 	if (meta.changes) await queueLink(env, id, url);
+	else await requeueFailedLink(env, url);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
 	return json({ link }, meta.changes ? 201 : 200);
 }
 
-/** Sends a new link to the queue; if the send fails, the row is marked `failed` with the reason, so it does not stay `queued`. */
+/**
+ * Queues a `failed` link again under a new id (a Workflow instance id stays taken after the instance ends), with its
+ * old results cleared and a new `created_at`. A link in any other status is not touched.
+ */
+async function requeueFailedLink(env: Env, url: string): Promise<void> {
+	const id = crypto.randomUUID();
+	const { meta } = await env.DB.prepare(
+		"UPDATE links SET id = ?, status = 'queued', error = NULL, title = NULL, summary = NULL, screenshot_key = NULL, created_at = ? WHERE url = ? AND status = 'failed'",
+	)
+		.bind(id, new Date().toISOString(), url)
+		.run();
+	if (!meta.changes) return;
+	log('info', 'link_requeued', { linkId: id });
+	await queueLink(env, id, url);
+}
+
+/**
+ * Sends a link to the queue; if the send fails, the row is marked `failed` with the reason, so it does not stay
+ * `queued`. Never throws: if the mark fails too, the row stays `queued` and `mark_failed_error` is logged.
+ */
 async function queueLink(env: Env, linkId: string, url: string): Promise<void> {
 	try {
 		await env.LINKS_QUEUE.send({ linkId, url } satisfies LinkMessage);
 		log('info', 'link_saved', { linkId });
 	} catch (e) {
 		const error = `queue_send_failed: ${(e as Error).message}`;
-		await env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?").bind(error, linkId).run();
+		await markQueuedLinkFailed(env.DB, linkId, error);
 		log('error', 'queue_send_failed', { linkId, error });
 	}
 }
