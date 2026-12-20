@@ -174,3 +174,6 @@ dist
 
 # Issue runner (scripts/auto): logs, lock and state
 .auto/
+
+# Probe leftover from #2's test-writer (the runner cannot delete files); delete the file, then this line
+test/zz-probe.test.ts
