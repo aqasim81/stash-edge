@@ -11,6 +11,9 @@
 # Order: the main chain and side issues of CLAUDE.md, by issue key; the first open one whose dependencies are closed
 # runs next. Left out unless named in INCLUDE: 11 (optional), 12 (Access) and 17 (WAF on a domain), whose main work
 # needs Ahmad. Rerun after a stop: if HEAD is on feat/<n>-* of an open issue, that issue is finished first.
+# Follow-ups: before the merge wait, the `- [ ] ` lines of the pull request's "## Follow-ups" section (problems found
+# outside the run's own change) become one issue "[fu<n>] Follow-ups from #<n>" (at most 10 items), which runs before the
+# next key in ORDER. A follow-up issue's own follow-ups are not filed again; they stay in its pull request.
 # Stops: a run that exits non-zero (BLOCKED, a check it cannot fix, stop requested), a pull request that is not
 # merged within MERGE_TIMEOUT_SECONDS (for example a conflict), no ready issue left, or MAX_ISSUES reached.
 #
@@ -93,10 +96,23 @@ issue_for() {
     echo "$match"
 }
 
-# The next issue to run: the first key in ORDER with an open issue whose dependencies are all closed.
+# Open follow-up issues ("[fu<n>] ...") as "<number> <title>" lines, oldest first.
+follow_up_issues() {
+    awk '{ title = substr($0, length($1) + 2) } title ~ /^\[fu[0-9]+\] /' <<<"$1" | sort -n
+}
+
+# The next issue to run: an open follow-up issue whose dependencies are closed, else the first key in ORDER with an
+# open issue whose dependencies are all closed.
 next_issue() {
     local open key n deps
     open="$(open_issues)" || die "gh issue list failed"
+    for n in $(follow_up_issues "$open" | cut -d' ' -f1); do
+        deps="$("$RUN_ISSUE" deps "$n")" || die "could not read the dependencies of #$n"
+        if [[ -z "$deps" ]]; then
+            echo "$n"
+            return
+        fi
+    done
     for key in $ORDER; do
         n="$(issue_for "$key" "$open")" || exit 1
         [[ -n "$n" ]] || continue
@@ -211,9 +227,52 @@ merge_and_wait() {
     done
 }
 
-# Run one issue, merge it, and clean up its local branch.
+# follow_up_items <pull request body>: the `- [ ] ` lines of its first "## Follow-ups" section, at most 10, each cut
+# to 300 characters. Anything else is ignored. Lines with "depends on" are dropped (the runner reads that phrase in an
+# issue body as its dependencies), and "@" becomes "(at)" so filing the issue notifies nobody.
+follow_up_items() {
+    awk '{ line = $0; sub(/\r$/, "", line); sub(/[ \t]+$/, "", line) }
+        line == "## Follow-ups" && !seen { in_section = 1; seen = 1; next } in_section && /^## / { in_section = 0 }
+        in_section && line ~ /^- \[ \] [^ ]/ && tolower(line) !~ /depends[ \t]+on/ && count < 10 {
+            gsub(/@/, "(at)", line); print substr(line, 1, 300); count++ }' <<<"$1"
+}
+
+# file_follow_ups <n> <items>: open "[fu<n>] Follow-ups from #<n>" with the items as acceptance criteria. Nothing is
+# filed for a follow-up issue itself (no chains), when there are no items, or when a trusted [fu<n>] issue exists in
+# any state (a rerun).
+file_follow_ups() {
+    local n="$1" items="$2" title key authors existing file url
+    [[ -n "$items" ]] || return 0
+    title="$(gh issue view "$n" --json title -q .title)" || die "#$n: could not read its title"
+    key="$(sed -nE 's/^\[([^]]+)\] .*/\1/p' <<<"$title")"
+    [[ -n "$key" ]] || die "#$n: its title has no [key]"
+    if [[ "$key" =~ ^fu[0-9]+$ ]]; then
+        log "#$n is a follow-up issue: its own follow-ups are not filed again; see its pull request"
+        return 0
+    fi
+    authors="$(trusted_authors)" || die "could not read the trusted authors"
+    existing="$(gh issue list --state all --limit 300 --json number,title,author \
+        -q '.[] | "\(.author.login) \(.number) \(.title)"' \
+        | awk -v authors=" $authors " -v key="[fu$n] " 'index(authors, " " $1 " ") && index(substr($0, length($1) + length($2) + 3), key) == 1 { print $2 }')" \
+        || die "gh issue list failed"
+    if [[ -n "$existing" ]]; then
+        log "#$n: follow-up issue already filed (#$(head -1 <<<"$existing"))"
+        return 0
+    fi
+    file="$(mktemp "${TMPDIR:-/tmp}/follow-ups.XXXXXX")"
+    printf '%s\n' "Spec: problems the automated run of #$n found outside its own change (see its pull request). Depends on: [$key]." \
+        "" "Fix each in its own small change, with a test. If one needs a product decision, stop with BLOCKED." \
+        "" "**Acceptance criteria**" "$items" >"$file"
+    url="$(gh issue create --title "[fu$n] Follow-ups from #$n" --body-file "$file")" || { rm -f "$file"; die "#$n: could not open the follow-up issue"; }
+    rm -f "$file"
+    record "filed ${url##*/} follow-ups from #$n ($(grep -c . <<<"$items") items)"
+    log "#$n: filed follow-up issue ${url##*/} ($(grep -c . <<<"$items") items); it runs once #$n is merged"
+}
+
+# Run one issue, file its follow-ups, merge it, and clean up its local branch. The follow-ups are filed before the
+# merge wait, which can stop the queue; the follow-up issue depends on this one, so it waits for the merge.
 run_one() {
-    local n="$1" rc=0 branch
+    local n="$1" rc=0 branch items body
     log "=== issue #$n ==="
     record "start #$n"
     RUN_ALL_QUEUE=1 "$RUN_ISSUE" "$n" || rc=$?
@@ -224,6 +283,9 @@ run_one() {
     branch="$(issue_branch "$n")"
     [[ -n "$branch" ]] || die "#$n: run finished but there is no branch feat/$n-*"
     prepare_pr "$n" "$branch"
+    body="$(gh pr view "$branch" --json body -q .body)" || die "#$n: could not read the pull request body"
+    items="$(follow_up_items "$body")"
+    file_follow_ups "$n" "$items"
     merge_and_wait "$n" "$branch"
     sync_main
     git branch --quiet -D "$branch" 2>/dev/null || true
@@ -265,8 +327,14 @@ acquire_lock() {
 
 # The queue order, each issue's state and its open dependencies.
 cmd_plan() {
-    local open key n deps
+    local open key n deps line
     open="$(open_issues)" || die "gh issue list failed"
+    while read -r line; do
+        [[ -n "$line" ]] || continue
+        n="${line%% *}"
+        deps="$("$RUN_ISSUE" deps "$n")" || die "could not read the dependencies of #$n"
+        if [[ -z "$deps" ]]; then printf '  %s  #%s  ready (follow-up)\n' "$(cut -d' ' -f2 <<<"$line")" "$n"; else printf '  %s  #%s  waits for %s\n' "$(cut -d' ' -f2 <<<"$line")" "$n" "$(tr '\n' ' ' <<<"$deps")"; fi
+    done <<<"$(follow_up_issues "$open")"
     for key in $ORDER; do
         n="$(issue_for "$key" "$open")" || exit 1
         if [[ -z "$n" ]]; then
@@ -333,6 +401,6 @@ case "${1:-}" in
     "" | run) cmd_run ;;
     status) cmd_status ;;
     stop) mkdir -p "$AUTO_DIR" && touch "$STOP_FILE" && log "stop requested; the queue stops after the current session or before the next issue" && { "$RUN_ISSUE" stop >/dev/null 2>&1 || true; } ;;
-    -h | --help | help) sed -n '2,28p' "$0" ;;
+    -h | --help | help) awk 'NR == 1 { next } /^#/ { print; next } { exit }' "$0" ;;
     *) die "unknown command: $1 (run, status, stop)" ;;
 esac

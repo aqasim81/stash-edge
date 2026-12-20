@@ -98,6 +98,10 @@ Write one line per decision: what, why, what the alternative was. These are the 
   queue needs no stops for buckets, indexes or namespaces. Limits: no deletes, no Worker deploys (CI does those), no
   SQL on remote D1, no secrets, tokens, billing, zones or DNS, and every call is logged. Alternative: let the CI deploy
   job create missing resources with its scoped token (no session ever has account access), or manual slices.
+- The queue files follow-up issues (2026-12-20): the `## Follow-ups` lines of each pull request (problems
+  found outside the issue's own change, follow-ups from the plan, reviewer suggestions not taken) become one issue
+  `[fu<n>]`, at most 10 items, that runs before the next issue; no follow-ups of follow-ups. Alternative: list them
+  only and move them by hand, as was done for 6c.
 - Six bugs already on `main`, found by #1's review, go into 6c (2026-12-20): SSRF and no size limit in the title
   fetch, a 500 on a bad siteverify reply, links stuck at `queued` or `processing`, and the form hanging on a reply that
   is not JSON. 6c already touches the queue, the Workflow and the handlers, and runs next. Alternative: a separate

@@ -64,6 +64,9 @@ In an automated run (and only there):
 - **Rule 10 exception (run_all.sh only):** the queue script, never a session, turns on GitHub auto-merge for the
   issue's pull request; GitHub merges it only when the required check `check` is green. Nobody tries the change
   before it lands on `main`: tests, review and CI are the gates.
+- **Follow-ups:** a run fixes what it finds in its own change. Problems in older code it does not touch go in the
+  pull request's `## Follow-ups` section; the queue opens one issue `[fu<n>] Follow-ups from #<n>`
+  (at most 10 items) and runs it next. A follow-up issue's own follow-ups are not filed again.
 - **Manual slices:** work that needs Ahmad (Worker secrets, a domain, Cloudflare Access, checks by hand) is a slice
   written `- [ ] n. (manual) ...`. The build skips it, and the pull request and PROGRESS.md list it with its commands.
   The pull request still closes the issue, so the queue can go on.
