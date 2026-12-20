@@ -1,6 +1,8 @@
 {
 	"extends": "../tsconfig.json",
 	"compilerOptions": {
+		// esnext.disposable: the Workflow introspectors are disposed with `await using`.
+		"lib": ["es2024", "esnext.disposable"],
 		"types": ["@cloudflare/vitest-plugin/types"]
 	},
 	"include": ["./**/*.ts", "../worker-configuration.d.ts"],
