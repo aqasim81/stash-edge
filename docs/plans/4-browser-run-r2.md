@@ -261,28 +261,36 @@ test reaches the local Chrome or Workers AI. The fetch spy (`mockFetch`) still f
 
 ## Slices
 
-- [ ] 1. Remote R2 buckets through the Cloudflare MCP server: GET `/accounts/${accountId}/r2/buckets`. If
+- [x] 1. Remote R2 buckets through the Cloudflare MCP server: GET `/accounts/${accountId}/r2/buckets`. If
       `stash-screenshots` or `stash-screenshots-staging` is missing, create it with POST
       `/accounts/${accountId}/r2/buckets` and body `{ name: '<name>' }`, one call each. If a bucket cannot be created
       (R2 not active, or any POST error after one retry), record it under Auto-decisions as OPEN and end the run with
       `BLOCKED: R2 bucket <name> could not be created`: a Worker upload fails when a bound bucket does not exist, so
       merging would break the deploy on `main`. Record the result in this plan and in PROGRESS.md "Commands for Ahmad"
       (done).
-- [ ] 2. Config: the bindings table above in `wrangler.jsonc`, then `npx wrangler types`. Set `remoteBindings: false` in
+      Result (2026-12-21): the GET listed no buckets; one POST each created `stash-screenshots` and
+      `stash-screenshots-staging` (location EEUR, Standard storage class).
+- [x] 2. Config: the bindings table above in `wrangler.jsonc`, then `npx wrangler types`. Set `remoteBindings: false` in
       `cloudflareTest()` in `vitest.config.mts`. Run `npm test -- --run` and check that the pool starts without
       credentials and does not download Chrome (no test calls the browser binding). Config tests green.
-- [ ] 3. `src/fetch-page.ts` (`assertFetchable`, `extractTitle`) and `src/browser-run.ts` (`takeScreenshot`, `readPage`,
+      Result: the pool starts and prints only a warning that AI bindings are remote; no Chrome download. The queue tests
+      had mocked the removed `fetch title` step, so their Workflows reached the local `BROWSER` binding; they now mock
+      `screenshot` and `read page`.
+- [x] 3. `src/fetch-page.ts` (`assertFetchable`, `extractTitle`) and `src/browser-run.ts` (`takeScreenshot`, `readPage`,
       `pageText`, `browserRunError`, keys); `test/browser-run.test.ts` green.
-- [ ] 4. `src/page-fallback.ts` (`fetchPageHtml`, `convertPage`); `test/page-fallback.test.ts` green.
-- [ ] 5. `src/process-link.ts`: the steps of the table, fallback on `browser_run_`, `mark done` with `screenshot_key`;
+- [x] 4. `src/page-fallback.ts` (`fetchPageHtml`, `convertPage`); `test/page-fallback.test.ts` green.
+- [x] 5. `src/process-link.ts`: the steps of the table, fallback on `browser_run_`, `mark done` with `screenshot_key`;
       `fetchTitle` and its step removed; `test/process-link.test.ts` and the moved `test/fetch-page.test.ts` cases
       green.
-- [ ] 6. `GET /api/screenshots/:id` in `src/index.ts`; `test/screenshots.test.ts` green.
-- [ ] 7. `public/link-view.js`, `public/app.js`, `public/index.html`; `test/link-view.test.ts` green. Check by hand with
+- [x] 6. `GET /api/screenshots/:id` in `src/index.ts`; `test/screenshots.test.ts` green.
+- [x] 7. `public/link-view.js`, `public/app.js`, `public/index.html`; `test/link-view.test.ts` green. Check by hand with
       `npm run dev` that the list renders. Without a Wrangler login the `AI` binding may stop `wrangler dev` from
       starting; then try `npx wrangler dev --local`, and if that does not start either, note it and leave the check to
       slice 10.
-- [ ] 8. PROGRESS.md: decisions log lines, a section "7. Browser Run + R2" (done items, new modules), milestone status,
+      Result: `npm run dev` started (AI shown as remote); `/` served the page with the image CSS, `/link-view.js` was
+      served, `GET /api/links` answered 200 and `GET /api/screenshots/<uuid>` answered 404 `not_found`. Saving a link
+      (which starts Browser Run and the local Chrome) is left to slice 10.
+- [x] 8. PROGRESS.md: decisions log lines, a section "7. Browser Run + R2" (done items, new modules), milestone status,
       a demo script step. `npm run check` and `npm test -- --run` green.
 - [ ] 9. (manual) After the CI deploy (production and staging): on the live URL, save a page (for example
       `https://developers.cloudflare.com/r2/`); it reaches `done` with its title, and the list shows the screenshot.
@@ -349,6 +357,34 @@ the pull request. A decision marked OPEN stopped the run.
    path reaches R2, and the app is private behind Access. Alternative: `no-store`, or a public bucket.
 10. **Leftover R2 objects of failed links are not cleaned up.** Why: out of scope, and the storage is tiny.
     Alternative: delete them in `mark failed`, which adds a second service to that step.
+11. **Build: the fallback check accepts a class-name prefix** (`/^(?:\w+: )?browser_run_/`). Why: in the Workflow, a
+    step error's message can arrive as `NonRetryableError: browser_run_422: ...` (seen with `mockStepError`), so a
+    plain `startsWith('browser_run_')` never ran the fallback. Alternative: match `browser_run_` anywhere in the message.
+12. **Build: `browser_run_bad_content_type` is a `NonRetryableError`** (the plan-reviewer's suggestion). Why: the
+    answer will not change, and retries cost browser time. Alternative: a plain Error, retried 5 times.
+13. **Build: `extractTitle` gives `null` for an empty or whitespace-only `<title>`**, like `pageText`. Why: one rule for
+    "no title", so the list shows the URL. Alternative: keep the old `fetchTitle` behaviour (an empty string).
+14. **Build: `readPage` also checks `meta.finalUrl` with `assertFetchable`** (from the security-guidance review). Why:
+    the browser follows redirects itself, so a public URL that redirects to a blocked host would pass a check of the
+    first URL only. That matters for the local Chrome of `wrangler dev`, which can reach localhost; Cloudflare's
+    remote browsers have no route into this Worker's network. Limit: the screenshot reply has no final URL, so only its
+    first URL is checked. Alternative: a Puppeteer session with request interception on every request, which is much
+    more code than quick actions.
+15. **Build: the tests and the implementation were written in the same session.** The test-writer ran in the
+    background while the code was written, so the tests were committed after they were already green, not while they
+    failed. They were written from the plan's tests table, not from the code. Alternative: wait for the test-writer
+    before writing any code.
+
+## Follow-ups
+
+Found in the build, outside this issue's change (for the pull request's `## Follow-ups`):
+
+- `npx tsc -p test/tsconfig.json` reports two errors in `test/bot-check.test.ts:28-29` (`message` on the `ok: true`
+  branch of the `readBotToken` result). They were on `main` before this issue. `npm run check` does not type-check
+  `test/`, so CI does not see them; adding the test tsconfig to `check` would.
+- The screenshot quick action checks only the first URL (no final URL in its reply). Options: take the screenshot
+  after `read page` and pass `meta.finalUrl` to it (this changes the PRD's step order), or a Puppeteer session with
+  request interception.
 
 ## Review notes
 

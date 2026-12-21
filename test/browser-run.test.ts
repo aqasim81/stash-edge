@@ -295,6 +295,41 @@ describe('readPage()', () => {
 		expect(error.message.startsWith('browser_run_503')).toBe(true);
 	});
 
+	it('refuses a page whose redirects ended on a blocked host (meta.finalUrl), and stores nothing', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({ markdown: { markdown: '# Internal', meta: { status: 200, finalUrl: 'http://127.0.0.1/admin' } } });
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/redirects'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toMatch(/blocked_address/);
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
+	it('accepts a page whose redirects ended on a public URL (meta.finalUrl)', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '# Final page\n\nbody', meta: { status: 200, finalUrl: 'https://example.com/final' } },
+		});
+
+		const result = await readPage(browser, bucket(), id, 'https://example.com/redirects-public');
+
+		expect(result.title).toBe('Final page');
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([`pages/${id}.md`]);
+	});
+
+	it('throws NonRetryableError browser_run_bad_reply when meta.finalUrl is not a URL, and stores nothing', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({ markdown: { markdown: '# Hi', meta: { status: 200, finalUrl: 'not a url' } } });
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/bad-final-url'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message.startsWith('browser_run_bad_reply')).toBe(true);
+		expect(await readStored(bucket(), `pages/${id}.md`)).toBeNull();
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
 	it.each(['http://127.0.0.1/', 'http://localhost/', 'ftp://example.com/file'])(
 		'refuses %s with a NonRetryableError and never calls quickAction',
 		async (url) => {
