@@ -317,6 +317,11 @@ describe('the embedding text fits the token budget of bge-base (512 tokens) (#35
 		expect(planned.estimateTokens('hello')).toBe(2);
 	});
 
+	it('estimateTokens counts each digit as 1, so a hex hash is not under-counted', () => {
+		expect(planned.estimateTokens('3f9a2b7c')).toBe(8);
+		expect(planned.estimateTokens('2026')).toBe(4);
+	});
+
 	it('embeddingText of a title and 1500 CJK characters stays within 500 estimated tokens, title first', () => {
 		const text = embeddingText('タイトル', null, cjk(1500));
 

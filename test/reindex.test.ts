@@ -182,10 +182,22 @@ describe('POST /api/reindex: embeds the done links that have no vector', () => {
 		expect(text).toContain(link.url);
 	});
 
-	it('drops a character that the 1500-byte range cut in half: the text has no U+FFFD', async () => {
+	it('embeds the page without its frontmatter and leading whitespace, as the Workflow does', async () => {
+		spyOnConsole();
+		const [link] = await insertRows([{ title: 'Front', summary: null }]);
+		const frontmatter = `---\ntitle: Front\nurl: https://example.com/${'long/'.repeat(200)}\n---\n`;
+		await env.SCREENSHOTS.put(`pages/${link.id}.md`, `${frontmatter}\n\n  The body starts here.`);
+		const t = reindexEnv();
+
+		await reindex(t.env);
+
+		expect(embeddedText(t.run)).toBe('Front\n\nThe body starts here.');
+	});
+
+	it('keeps the emoji after 1500 bytes of a page whole: the text has no U+FFFD or lone surrogate', async () => {
 		spyOnConsole();
 		const [link] = await insertRows([{ title: 'T', summary: null }]);
-		// 1298 ASCII bytes, then 4-byte emoji: the 51st starts at byte 1498, so a 1500-byte range cuts it in half.
+		// 1298 ASCII bytes, then 4-byte emoji: a 1500-byte range would cut the 51st in half.
 		const page = 'abc '.repeat(324) + 'xy' + '😀'.repeat(60);
 		await env.SCREENSHOTS.put(`pages/${link.id}.md`, page);
 		const t = reindexEnv();
@@ -222,6 +234,43 @@ describe('POST /api/reindex: 10 links a call, safe to repeat', () => {
 		expect(await second.json()).toEqual({ checked: 12, reindexed: 2, failed: 0, remaining: 0 });
 		expect(embeddedIds(t.run)).toEqual(ids.slice(10));
 		expect(upsertedIds(t.index)).toEqual(ids.slice(10));
+	});
+
+	it('stops reading after the first page of 100 when it holds more than 10 missing links; remaining stays above 0', async () => {
+		spyOnConsole();
+		const links = await insertRows(doneRows(150));
+		const t = reindexEnv();
+
+		const res = await reindex(t.env);
+
+		expect(await res.json()).toEqual({ checked: 100, reindexed: 10, failed: 0, remaining: 90 });
+		expect(t.index.getByIds).toHaveBeenCalledTimes(5);
+		expect(embeddedIds(t.run)).toEqual(links.slice(0, 10).map((l) => l.id));
+	});
+
+	it('reads a second page when the first holds no missing link: of 105, embeds the last 5', async () => {
+		spyOnConsole();
+		const links = await insertRows(doneRows(105));
+		const ids = links.map((l) => l.id);
+		const t = reindexEnv({ stored: ids.slice(0, 100) });
+
+		const res = await reindex(t.env);
+
+		expect(await res.json()).toEqual({ checked: 105, reindexed: 5, failed: 0, remaining: 0 });
+		expect(t.index.getByIds).toHaveBeenCalledTimes(6);
+		expect(embeddedIds(t.run)).toEqual(ids.slice(100));
+	});
+
+	it('reads on when the first page holds exactly 10 missing links, so remaining counts the ones on page 2', async () => {
+		spyOnConsole();
+		const links = await insertRows(doneRows(103));
+		const ids = links.map((l) => l.id);
+		const t = reindexEnv({ stored: ids.slice(10, 100) });
+
+		const res = await reindex(t.env);
+
+		expect(await res.json()).toEqual({ checked: 103, reindexed: 10, failed: 0, remaining: 3 });
+		expect(embeddedIds(t.run)).toEqual(ids.slice(0, 10));
 	});
 
 	it('embeds nothing once every done link has a vector (a call costs only reads)', async () => {

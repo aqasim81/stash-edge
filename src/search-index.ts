@@ -25,12 +25,13 @@ export const MAX_EMBED_TOKENS = 500;
 
 /**
  * An upper bound on the model's WordPiece token count: every non-ASCII character counts 1 (a CJK character is its own
- * token), every ASCII punctuation mark 1, whitespace 0, and each run of ASCII letters and digits `ceil(length / 3)`.
+ * token), every ASCII punctuation mark 1, every digit 1, whitespace 0, and each run of ASCII letters
+ * `ceil(length / 3)`. Digits count one each because WordPiece splits hashes, ids and hex into very short pieces.
  */
 export function estimateTokens(text: string): number {
 	let tokens = 0;
-	for (const run of text.match(/[A-Za-z0-9]+|[^\sA-Za-z0-9]/gu) ?? []) {
-		tokens += /^[A-Za-z0-9]/.test(run) ? Math.ceil(run.length / 3) : 1;
+	for (const run of text.match(/[A-Za-z]+|[^\sA-Za-z]/gu) ?? []) {
+		tokens += /^[A-Za-z]/.test(run) ? Math.ceil(run.length / 3) : 1;
 	}
 	return tokens;
 }
