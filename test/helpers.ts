@@ -614,8 +614,7 @@ export type McpTestEnv = TestEnv & { loginLimiter: FakeLimiter };
 export function makeMcpTestEnv(overrides: Record<string, unknown> = {}): McpTestEnv {
 	const base = makeTestEnv();
 	const loginLimiter = fakeLimiter(true);
-	// Cast: OAUTH_KV, LOGIN_LIMITER and MCP_OWNER_PASSWORD reach `Env` through `wrangler types` and `AuthEnv` (#9).
-	const testEnv = { ...base.env, LOGIN_LIMITER: loginLimiter.limiter, ...overrides } as unknown as Env;
+	const testEnv: Env = { ...base.env, LOGIN_LIMITER: loginLimiter.limiter, ...overrides };
 	return { ...base, env: testEnv, loginLimiter };
 }
 

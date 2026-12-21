@@ -273,20 +273,22 @@ knows them.
 
 ## Slices
 
-- [ ] 1. Remote KV namespaces through the Cloudflare MCP server: GET the account's namespaces; create `stash-oauth` and
+- [x] 1. Remote KV namespaces through the Cloudflare MCP server: GET the account's namespaces; create `stash-oauth` and
       `stash-oauth-staging` only if missing; record the ids here and in PROGRESS.md (Commands for Ahmad, done).
-- [ ] 2. Dependencies and config: `npm install --ignore-scripts @modelcontextprotocol/server@2.4.0
+      Done 2026-12-21: neither existed; created `stash-oauth` = `4ea263aac34347f9a89449e2a9e23535` and
+      `stash-oauth-staging` = `dc2d952266fa474ea9579c771615ddf0`.
+- [x] 2. Dependencies and config: `npm install --ignore-scripts @modelcontextprotocol/server@2.4.0
 @cloudflare/workers-oauth-provider@^1.5.0`; `wrangler.jsonc` (`OAUTH_KV`, `LOGIN_LIMITER`, `run_worker_first`,
       previews); `MCP_OWNER_PASSWORD` in `vitest.config.mts` and the types; `npx wrangler types`;
       `test/delivery-config.test.ts` and `test/config.test.ts` green, the rest of the suite still green.
-- [ ] 3. `saveLink` out of `addLink`, `cachedSearch` out of `handleSearch`, `kind: 'mcp'`; `test/links.test.ts`,
+- [x] 3. `saveLink` out of `addLink`, `cachedSearch` out of `handleSearch`, `kind: 'mcp'`; `test/links.test.ts`,
       `test/search.test.ts` green.
-- [ ] 4. `src/authorize.ts`, `src/oauth.ts` and the routing in `src/index.ts` (with a stub `apiHandler`); read the
+- [x] 4. `src/authorize.ts`, `src/oauth.ts` and the routing in `src/index.ts` (with a stub `apiHandler`); read the
       installed `@cloudflare/workers-oauth-provider` types for the consent helpers first;
       `test/mcp-auth.test.ts` green except the cases that call tools.
-- [ ] 5. `src/mcp.ts`: the three tools and `mcpApiHandler`; `test/mcp.test.ts` and the rest of `test/mcp-auth.test.ts`
+- [x] 5. `src/mcp.ts`: the three tools and `mcpApiHandler`; `test/mcp.test.ts` and the rest of `test/mcp-auth.test.ts`
       green. Read the installed `@modelcontextprotocol/server` types for `registerTool` and the result shape first.
-- [ ] 6. README section, PROGRESS.md (decisions log, section "14b", milestone status, demo step);
+- [x] 6. README section, PROGRESS.md (decisions log, section "14b", milestone status, demo step);
       `test/delivery-readme.test.ts`, `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run`
       green.
 - [ ] 7. (manual) Secrets: `npx wrangler secret put MCP_OWNER_PASSWORD --env production`, the same with
@@ -351,6 +353,30 @@ the pull request. A decision marked OPEN stopped the run.
    Claude.ai gets refresh tokens only with `offline_access`.
 8. **OAuth resource URL from the request's origin** (`oauthProvider(origin)`), not a var per environment. Why: each
    preview has its own host. Alternative: a var `MCP_RESOURCE` per environment (previews would not work).
+
+Build (session 1, 2026-12-21):
+
+9. **`saveLink` lives in a new module `src/links.ts`** (with `requeueFailedLink`, `queueLink` and the `Link` type),
+   not in `src/index.ts`. Why: `src/mcp.ts` imports it, and importing from the Worker entry point would make a cycle
+   (`index` → `oauth` → `mcp` → `index`). Alternative: keep it in `index.ts` and pass it in.
+10. **`grantedScopes` takes and returns `string[]`** (the library's `AuthRequest.scope` and `completeAuthorization`'s
+    `scope` are arrays), not a space-separated string. The granted scopes are applied after `approveConsent` (as the
+    `scope` of `completeAuthorization` and of the request passed to it), not through `approveConsent`'s `scope`
+    option. Why: one parse of the stored request. Alternative: `approveConsent(request, handle, { scope })`.
+11. **The sign-in form has no `action` attribute**, so it posts to the same URL with the query string kept; after a
+    wrong password the handler parses the query again (`parseAuthRequest`, `describeConsent`) and shows the form with
+    the same handle (the cookie is still set). Field names: `password`, `handle` (the library docs' name), `action`
+    (`allow` / `deny`).
+12. **The page's CSP is ours** (`default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'`): it is set over
+    `beginConsent`'s `frame-ancestors 'none'` (stricter, and still no `form-action`), keeping its `Set-Cookie`,
+    `Cache-Control: no-store` and `X-Frame-Options: DENY`.
+13. **`LOGIN_LIMITER` errors are not caught**: a limiter that throws fails the sign-in (500) rather than letting a
+    password try through. Alternative: fail open like `SEARCH_LIMITER`.
+14. **Clients that send `mcp-protocol-version: 2025-*`** take the library's stateless legacy path, which answers as SSE
+    whatever `responseMode` says (the test-writer's reading of the installed handler; not checked further); the tests
+    read JSON or SSE. `responseMode: 'json'` applies to 2026 clients.
+15. **`@modelcontextprotocol/server` pinned exactly at `2.4.0`** in `package.json` (npm wrote `^2.4.0`), as `agents`
+    0.37.1 pins its peer.
 
 ## Review notes
 

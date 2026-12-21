@@ -295,7 +295,7 @@ describe('POST /authorize: the owner signs in', () => {
 		const loginLimiter = fakeLimiter(false);
 		const t = makeMcpTestEnv();
 		const page = await openSignIn(t.env);
-		const refusing = { ...t.env, LOGIN_LIMITER: loginLimiter.limiter } as unknown as Env;
+		const refusing: Env = { ...t.env, LOGIN_LIMITER: loginLimiter.limiter };
 
 		const res = await submitConsent(refusing, {
 			query: page.query,

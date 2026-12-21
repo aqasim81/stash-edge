@@ -12,6 +12,7 @@ export default defineConfig({
 				bindings: {
 					TEST_MIGRATIONS: await readD1Migrations('./migrations'),
 					TURNSTILE_SECRET: 'test-secret',
+					MCP_OWNER_PASSWORD: 'stash-test-owner-password-4d81c2',
 				},
 			},
 		})),

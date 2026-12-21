@@ -41,7 +41,8 @@
 	 */
 	"assets": {
 		"directory": "./public/",
-		"run_worker_first": ["/api/*"],
+		// The MCP server and its OAuth endpoints (#9) are answered by the Worker, never by Static Assets.
+		"run_worker_first": ["/api/*", "/mcp", "/authorize", "/oauth/*", "/.well-known/*"],
 	},
 	"d1_databases": [
 		{
@@ -71,6 +72,12 @@
 		{
 			"name": "CHAT_LIMITER",
 			"namespace_id": "1007",
+			"simple": { "limit": 5, "period": 60 },
+		},
+		// MCP sign-in (#9): 5 password tries a minute per IP on `POST /authorize`.
+		{
+			"name": "LOGIN_LIMITER",
+			"namespace_id": "1009",
 			"simple": { "limit": 5, "period": 60 },
 		},
 	],
@@ -109,7 +116,11 @@
 	 * deploy ignores the flag.
 	 */
 	"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
-	"kv_namespaces": [{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" }],
+	// OAUTH_KV (#9): the MCP server's OAuth clients, grants and token hashes (Workers OAuth Provider).
+	"kv_namespaces": [
+		{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" },
+		{ "binding": "OAUTH_KV", "id": "4ea263aac34347f9a89449e2a9e23535" },
+	],
 	/**
 	 * Service Bindings (communicate between multiple Workers)
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
@@ -154,6 +165,11 @@
 					"namespace_id": "1007",
 					"simple": { "limit": 5, "period": 60 },
 				},
+				{
+					"name": "LOGIN_LIMITER",
+					"namespace_id": "1009",
+					"simple": { "limit": 5, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -175,7 +191,10 @@
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
 			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
-			"kv_namespaces": [{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" }],
+			"kv_namespaces": [
+				{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" },
+				{ "binding": "OAUTH_KV", "id": "4ea263aac34347f9a89449e2a9e23535" },
+			],
 		},
 		/**
 		 * Staging: its own D1, queue, DLQ, Workflow and rate limiter counters. Deployed from main by CI; its consumer
@@ -214,6 +233,11 @@
 					"namespace_id": "1008",
 					"simple": { "limit": 5, "period": 60 },
 				},
+				{
+					"name": "LOGIN_LIMITER",
+					"namespace_id": "1010",
+					"simple": { "limit": 5, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -235,7 +259,10 @@
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
 			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
-			"kv_namespaces": [{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" }],
+			"kv_namespaces": [
+				{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" },
+				{ "binding": "OAUTH_KV", "id": "dc2d952266fa474ea9579c771615ddf0" },
+			],
 			/**
 			 * Workers Previews, one per pull request (`wrangler preview --env staging --name pr-<n>`). Previews do not
 			 * inherit the environment's bindings; they use the staging resources and never consume the queue.
@@ -271,6 +298,11 @@
 						"namespace_id": "1008",
 						"simple": { "limit": 5, "period": 60 },
 					},
+					{
+						"name": "LOGIN_LIMITER",
+						"namespace_id": "1010",
+						"simple": { "limit": 5, "period": 60 },
+					},
 				],
 				// A preview has its own StashAgent namespace (live feed and chat); the binding must be repeated here.
 				"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
@@ -284,7 +316,11 @@
 				"vars": { "AI_GATEWAY": "stash-staging" },
 				"ai": { "binding": "AI" },
 				"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
-				"kv_namespaces": [{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" }],
+				// The MCP sign-in on a preview keeps its OAuth data in the staging namespace (tokens are bound to the preview URL).
+				"kv_namespaces": [
+					{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" },
+					{ "binding": "OAUTH_KV", "id": "dc2d952266fa474ea9579c771615ddf0" },
+				],
 			},
 		},
 	},
