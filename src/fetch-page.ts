@@ -78,14 +78,21 @@ function isBlockedIpv6(groups: number[]): boolean {
 	return g0 === 0x2002 || (g0 === 0x2001 && (g1 === 0 || g1 === 0xdb8)) || (g0 & 0xfff0) === 0x3ff0; // 3fff::/20 documentation
 }
 
+/** True if a URL hostname is an IP literal: dotted IPv4, or IPv6 in brackets. */
+export function isIpLiteral(hostname: string): boolean {
+	if (hostname.startsWith('[') && hostname.endsWith(']')) return parseIpv6(hostname.slice(1, -1)) !== null;
+	return parseIpv4(hostname) !== null;
+}
+
 /**
  * True if a URL hostname (`url.hostname`, IPv6 in brackets) must not be fetched: `localhost`, `*.localhost`
  * or an IP literal in a private, loopback, link-local, documentation or reserved range (IPv6: anything but global
  * unicast).
  *
- * Limit: names are not resolved (no DNS), so a name that resolves to a private address (`127.0.0.1.nip.io`) passes.
- * Deployed Workers refuse such a fetch themselves (error 1016); `wrangler dev` does not. The day the Worker gets
- * private network reach (Workers VPC), resolve the name first (DoH) and run this check on every resolved address.
+ * Limit: names are not resolved here, so a name that resolves to a private address (`127.0.0.1.nip.io`) passes this
+ * check. Before each Browser Run call the Workflow resolves the URL's host and its final host with DoH
+ * (`assertPublicHost` in `resolve-host.ts`), which runs this check on every address. Deployed Workers refuse a
+ * `fetch` to such a name themselves (error 1016); `wrangler dev` does not.
  */
 export function isBlockedHost(hostname: string): boolean {
 	const host = hostname.toLowerCase().replace(/\.$/, '');
@@ -132,15 +139,16 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<stri
 }
 
 /**
- * Fetches a page and returns its text (at most MAX_PAGE_BYTES). Redirects are followed here, at most 5, and every
- * hop is checked first, so no private IP literal is reached. A blocked target, too many redirects or a 4xx throws a
- * NonRetryableError; a 5xx throws a normal Error so the step retries.
+ * Fetches a page and returns its text (at most MAX_PAGE_BYTES) and the URL of the last hop. Redirects are followed
+ * here, at most 5, and every hop is checked first, so no private IP literal is reached. A blocked target, too many
+ * redirects or a 4xx throws a NonRetryableError; a 5xx throws a normal Error so the step retries.
  *
- * Limit: the check sees names only (see `isBlockedHost`); today the deployed runtime refuses names that resolve to
- * private addresses, locally nothing does. If the Worker ever gets private network reach, resolve and check every
- * address before each hop, and never send page fetches through a `vpc_networks` or `vpc_services` binding.
+ * Limit: the hops are checked by name only (see `isBlockedHost`); the Workflow resolves the final URL's host with
+ * DoH afterwards (`check final address`). Today the deployed runtime refuses names that resolve to private
+ * addresses, locally nothing does. If the Worker ever gets private network reach, resolve and check every address
+ * before each hop, and never send page fetches through a `vpc_networks` or `vpc_services` binding.
  */
-export async function fetchPage(url: string): Promise<string> {
+export async function fetchPage(url: string): Promise<{ html: string; finalUrl: string }> {
 	let current = new URL(url);
 	for (let redirects = 0; ; redirects++) {
 		assertFetchable(current);
@@ -157,7 +165,7 @@ export async function fetchPage(url: string): Promise<string> {
 			if (res.status < 500) throw new NonRetryableError(`HTTP ${res.status}`);
 			throw new Error(`HTTP ${res.status}`);
 		}
-		return readCapped(res.body);
+		return { html: await readCapped(res.body), finalUrl: current.href };
 	}
 }
 

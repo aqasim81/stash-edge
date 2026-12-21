@@ -34,13 +34,15 @@ export default {
 		return notFound();
 	},
 	/**
-	 * Starts one `ProcessLink` Workflow per message (id = linkId) with a single `createBatch` call. A message whose
+	 * Starts one `ProcessLink` Workflow per message (id = linkId, params with its batch position as `slot`) with a
+	 * single `createBatch` call. A message whose
 	 * instance exists already is acked; one with another error is retried with a backoff.
 	 * If the call throws, the whole batch is retried with a backoff. A message that fails on its last delivery first
 	 * marks its `queued` row `failed`, then is retried, so it still lands in the dead letter queue.
 	 */
 	async queue(batch, env): Promise<void> {
-		const instances = batch.messages.map(({ body: { linkId, url } }) => ({ id: linkId, params: { linkId, url } }));
+		// Each message's index in the batch is its Browser Run slot, so the Workflows start their quick actions paced.
+		const instances = batch.messages.map(({ body: { linkId, url } }, slot) => ({ id: linkId, params: { linkId, url, slot } }));
 		let errors: WorkflowBatchCreateResult['errors'];
 		try {
 			({ errors } = await env.PROCESS_LINK.createBatch({ instances }));

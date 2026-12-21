@@ -56,13 +56,13 @@ const FALLBACK_TITLE = 'Fallback title';
  */
 async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: StepMocks = {}): Promise<void> {
 	await m.disableRetryDelays();
-	// The DNS steps return nothing; Miniflare cannot store an `undefined` mock result, so they are mocked as null.
+	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
 	const all: [string, StepMock][] = [
-		[STEP.checkAddress, mocks.checkAddress ?? { result: null }],
+		[STEP.checkAddress, mocks.checkAddress ?? { result: new URL(url).hostname }],
 		[STEP.readPage, mocks.readPage ?? { result: { title: 'T', text: 'page text', finalUrl: url } }],
 		[STEP.fetchFallback, mocks.fetchFallback ?? { result: { key: `pages/${id}.html`, finalUrl: url } }],
 		[STEP.convertFallback, mocks.convertFallback ?? { result: { title: FALLBACK_TITLE, text: 'fallback text' } }],
-		[STEP.checkFinalAddress, mocks.checkFinalAddress ?? { result: null }],
+		[STEP.checkFinalAddress, mocks.checkFinalAddress ?? { result: 'final.example' }],
 		[STEP.screenshot, mocks.screenshot ?? { result: `screenshots/${id}.jpg` }],
 	];
 	for (const [name, mock] of all) {

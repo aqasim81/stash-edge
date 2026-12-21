@@ -207,22 +207,22 @@ Existing tests that change with the design (test-writer, slice 1):
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table above (and the `bot-check` narrowing). Only `test/` is
+- [x] 1. The test-writer writes the tests in the table above (and the `bot-check` narrowing). Only `test/` is
       committed (`test: failing tests for #29`) while the new tests fail. `npm run check` is expected to be red from
       this commit until slices 2 and 5: `eslint .` lints `test/` with type information, and imports of the
       not-yet-written `src/resolve-host.ts` and `src/link-objects.ts` trip the `no-unsafe-*` rules. Do not weaken
       the tests or the lint config to make it green; the modules make it green.
-- [ ] 2. `src/resolve-host.ts` (`assertPublicHost`, DoH) and its tests green.
-- [ ] 3. Reorder: `readPage` returns `finalUrl`, refuses a reply without it and checks `redirectChain`;
+- [x] 2. `src/resolve-host.ts` (`assertPublicHost`, DoH) and its tests green.
+- [x] 3. Reorder: `readPage` returns `finalUrl`, refuses a reply without it and checks `redirectChain`;
       `fetchPage` / `fetchPageHtml` return `finalUrl`; the Workflow runs `check address`, read page, `check
 final address`, `screenshot` of `finalUrl`. `browser-run`, `fetch-page`, `page-fallback` tests and this
       slice's `process-link` cases green (the pacing and `remove objects` cases wait for slices 4 and 5).
-- [ ] 4. Pacing: `slot` in `queue()`, `wait for browser slot` and `pace browser run` sleeps, `max_concurrency: 1` in
+- [x] 4. Pacing: `slot` in `queue()`, `wait for browser slot` and `pace browser run` sleeps, `max_concurrency: 1` in
       the three consumers. `queue`, `config` and this slice's `process-link` cases green.
-- [ ] 5. `src/link-objects.ts` and the `remove objects` step. Tests green.
-- [ ] 6. Type-check `test/`: `package.json` `check` script (last, when every module the tests import exists).
+- [x] 5. `src/link-objects.ts` and the `remove objects` step. Tests green.
+- [x] 6. Type-check `test/`: `package.json` `check` script (last, when every module the tests import exists).
       `npm run check` green, including `tsc -p test/tsconfig.json`.
-- [ ] 7. PROGRESS.md: decisions log (the five lines above), milestone 7 note "fu4 (#29)", demo script unchanged.
+- [x] 7. PROGRESS.md: decisions log (the five lines above), milestone 7 note "fu4 (#29)", demo script unchanged.
       `npm run check` and `npm test -- --run` pass.
 - [ ] 8. (manual) Ahmad, after the CI deploy: save 10 links from `developers.cloudflare.com` at once (one paste
       per link, within the 20-a-minute limit); all 10 end `done` with a screenshot within about 6 minutes on Workers
@@ -249,6 +249,10 @@ No remote command: no resource is created, and the `max_concurrency` change is d
   for the local Chrome of `wrangler dev`; remote Browser Run cannot reach private networks (Docs brief).
 - Browser Run's own redirect hops (`meta.redirectChain`) are checked by name only, not resolved; only the first URL
   and the final URL are resolved with DoH.
+- The screenshot opens `finalUrl` again and Browser Run may follow a new redirect there; the screenshot reply has no
+  `meta`, so that hop is not checked (code review, ship stage).
+- No Workflow test checks that `screenshot` gets `page.finalUrl` rather than the first URL, because the step is
+  mocked; `takeScreenshot` itself is unit-tested with the URL it is given (code review, ship stage).
 - `objects_not_removed` is logged outside a step, so a Workflow replay can log it twice; harmless.
 - The fallback's intermediate redirect hops are still checked by name only (`fetchPage`); deployed Workers refuse
   private addresses themselves. Its final URL is resolved by `check final address`.
@@ -279,6 +283,16 @@ the pull request. A decision marked OPEN stopped the run.
    first URL. Alternative: screenshot the first URL (the old behaviour).
 6. **Follow-up 6: remove the objects in a step after `mark failed`**, not by a scheduled cleanup; a failing removal
    only logs. Alternative: a Cron Trigger cleanup.
+7. **Build: the steps `check address` and `check final address` return the host they checked**, not nothing as the
+   Design says. Why: Miniflare's step mock replaces a result only when the mocked value is truthy, so a `null` mock
+   ran the real DoH step in the tests. The step result is a short string, and the two test helpers mock it with a host
+   name (a small change to the test-writer's helpers). Alternative: keep `void` and mock the DNS steps as errors-free
+   by intercepting the DoH fetch in every Workflow test, which spreads DoH fakes over unrelated tests.
+8. **Build: `isIpLiteral` exported from `src/fetch-page.ts`**, next to `isBlockedHost`, so `assertPublicHost` can
+   tell an IP literal (decided without DNS) from a name, and check that a DoH answer's `data` is an address. Why: the
+   parsers live there. Alternative: a second IP parser in `resolve-host.ts`.
+9. **Build: a malformed `meta.redirectChain[].url` or `meta.finalUrl` gives `browser_run_bad_reply: bad url in
+meta`** (was `bad finalUrl`), one message for both. Alternative: two messages.
 
 ## Review notes
 

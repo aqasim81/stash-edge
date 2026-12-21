@@ -374,9 +374,9 @@ export const PACING_SLEEPS = [{ name: 'pace browser run' }, { name: 'wait for br
 export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg'): Promise<void> {
 	const finalUrl = 'https://example.com/';
 	await m.disableSleeps(PACING_SLEEPS);
-	// The DNS steps return nothing; Miniflare cannot store an `undefined` mock result, so they are mocked as null.
-	await m.mockStepResult({ name: 'check address' }, null);
-	await m.mockStepResult({ name: 'check final address' }, null);
+	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
+	await m.mockStepResult({ name: 'check address' }, 'example.com');
+	await m.mockStepResult({ name: 'check final address' }, 'example.com');
 	await m.mockStepResult({ name: 'screenshot' }, key);
 	await m.mockStepResult({ name: 'read page' }, { title, text: 'page text', finalUrl });
 	await m.mockStepResult({ name: 'fetch page (fallback)' }, { key: 'pages/test.html', finalUrl });
