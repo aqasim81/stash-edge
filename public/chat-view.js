@@ -21,6 +21,21 @@ export function chatRequestFrame(id, messages) {
 }
 
 /**
+ * Whether the page may send a question now (one question at a time): the trimmed text when it may; else the message
+ * to show (`null` for an empty question, which shows nothing). Checked in order: empty, not connected, reply pending.
+ * @param {string} text
+ * @param {{ connected: boolean, pending: boolean }} state
+ * @returns {{ ok: true, text: string } | { ok: false, message: string | null }}
+ */
+export function checkQuestion(text, { connected, pending }) {
+	const question = text.trim();
+	if (!question) return { ok: false, message: null };
+	if (!connected) return { ok: false, message: 'Not connected. Try again in a moment.' };
+	if (pending) return { ok: false, message: 'Wait for the answer, then ask again.' };
+	return { ok: true, text: question };
+}
+
+/**
  * The joined text parts of a UI message.
  * @param {any} message
  * @returns {string}

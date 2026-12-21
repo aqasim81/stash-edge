@@ -98,11 +98,12 @@ export function cleanSummary(raw: string | null): string | null {
 const PERMANENT_AI_ERROR = /\b(?:3036|5028|5035)\b|daily free allocation|was deprecated on|requires Workers Paid/;
 
 /**
- * An AI Gateway Guardrails block, as documented: `AiGatewayError: 2016: Prompt blocked due to security configurations`
- * (2017 for a response). The code must be a whole number followed later by "blocked", so a year such as 2016 in an
- * unrelated message does not match.
+ * An AI Gateway Guardrails block, matched on the documented text only (case-sensitive):
+ * `2016: Prompt blocked due to security configurations` and `2017: Response blocked due to security configurations`.
+ * Any prefix (`AiGatewayError: `, `NonRetryableError: `) may come first; a D1 or Vectorize error that merely holds
+ * 2016 and "blocked" does not match.
  */
-const GUARDRAILS_BLOCK = /\b(2016|2017)\b[\s\S]*?blocked/i;
+const GUARDRAILS_BLOCK = /\b(2016|2017): (?:Prompt|Response) blocked\b/;
 
 /** The Guardrails code (2016 prompt, 2017 response) of an AI error message, or `null` when it is no block. */
 export function guardrailsCode(message: string): 2016 | 2017 | null {

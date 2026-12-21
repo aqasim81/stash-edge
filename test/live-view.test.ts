@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import appText from '../public/app.js?raw';
 import indexHtml from '../public/index.html?raw';
+import * as chatView from '../public/chat-view.js';
 import { chatRequestFrame, chatTexts } from '../public/chat-view.js';
 import { liveUrl, readLiveMessage, reconnectDelay } from '../public/live.js';
 
@@ -202,4 +203,73 @@ describe('public/index.html: the chat and the live indicator (#8)', () => {
 		expect(indexHtml).toMatch(/<form[^>]*\bid="search"/);
 		expect(indexHtml).toMatch(/<ul[^>]*\bid="links"/);
 	});
+});
+
+/** The result of `checkQuestion`: the trimmed question, or a message to show (`null`: show nothing). */
+type QuestionCheck = { ok: true; text: string } | { ok: false; message: string | null };
+
+/** `public/chat-view.js` with the export the plan for #38 adds, typed here so this file compiles before it exists. */
+const plannedChatView = chatView as unknown as typeof chatView & {
+	checkQuestion: (text: string, state: { connected: boolean; pending: boolean }) => QuestionCheck;
+};
+
+describe('checkQuestion(text, { connected, pending }): the page asks one question at a time (#38)', () => {
+	const NOT_CONNECTED = 'Not connected. Try again in a moment.';
+	const WAIT = 'Wait for the answer, then ask again.';
+
+	it('is exported from public/chat-view.js', () => {
+		expect(typeof plannedChatView.checkQuestion).toBe('function');
+	});
+
+	it('gives { ok: true, text } with the trimmed question when connected and no reply is pending', () => {
+		expect(plannedChatView.checkQuestion('  hi  ', { connected: true, pending: false })).toEqual({ ok: true, text: 'hi' });
+	});
+
+	it.each([
+		['an empty question', ''],
+		['a question of only spaces', '   '],
+	])('gives { ok: false, message: null } for %s, also when not connected or a reply is pending', (_label, text) => {
+		for (const state of [
+			{ connected: true, pending: false },
+			{ connected: false, pending: false },
+			{ connected: true, pending: true },
+			{ connected: false, pending: true },
+		]) {
+			expect(plannedChatView.checkQuestion(text, state)).toEqual({ ok: false, message: null });
+		}
+	});
+
+	it('gives "Not connected. Try again in a moment." when not connected', () => {
+		expect(plannedChatView.checkQuestion('hi', { connected: false, pending: false })).toEqual({ ok: false, message: NOT_CONNECTED });
+	});
+
+	it('gives "Wait for the answer, then ask again." when a reply is pending', () => {
+		expect(plannedChatView.checkQuestion('hi', { connected: true, pending: true })).toEqual({ ok: false, message: WAIT });
+	});
+
+	it('gives the "Not connected" message when not connected and a reply is pending', () => {
+		expect(plannedChatView.checkQuestion('hi', { connected: false, pending: true })).toEqual({ ok: false, message: NOT_CONNECTED });
+	});
+});
+
+describe('public/app.js: askQuestion uses checkQuestion from chat-view.js (#38)', () => {
+	it('imports checkQuestion from ./chat-view.js', () => {
+		expect(appText).toMatch(/import\s*\{[^}]*\bcheckQuestion\b[^}]*\}\s*from\s*['"]\.\/chat-view\.js['"]/);
+	});
+
+	it('calls checkQuestion( inside askQuestion', () => {
+		const start = appText.indexOf('function askQuestion');
+		expect(start, 'no function askQuestion in app.js').toBeGreaterThan(-1);
+		const rest = appText.slice(start);
+		const next = rest.slice(1).search(/\n(?:async\s+)?function\s|\n\$\(/);
+		const body = next === -1 ? rest : rest.slice(0, next + 1);
+		expect(body).toMatch(/\bcheckQuestion\(/);
+	});
+
+	it.each(['Not connected. Try again in a moment.', 'Wait for the answer, then ask again.'])(
+		'no longer holds the text "%s" itself',
+		(text) => {
+			expect(appText).not.toContain(text);
+		},
+	);
 });
