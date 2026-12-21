@@ -259,3 +259,90 @@ describe('docs/ci/ci.yml: a preview per pull request, removed on close', () => {
 		expect(hasGate(condition, 'STAGING_ENABLED')).toBe(true);
 	});
 });
+
+/** Returns the `preview-cleanup` step that runs `wrangler preview delete` ('' if there is none). */
+function cleanupStep(): string {
+	return jobSteps(job('preview-cleanup')).find((s) => s.includes('wrangler preview delete')) ?? '';
+}
+
+/** Returns the pattern of the step's `grep -qiE '<pattern>'` (or `-iqE`), or undefined if there is none. */
+function notFoundPattern(step: string): string | undefined {
+	return /grep\s+-(?:qiE|iqE)\s+'([^']+)'/.exec(step)?.[1];
+}
+
+/** Returns the index of the first line at or after `from` that matches `re`, or -1. */
+function lineIndex(lines: string[], re: RegExp, from = 0): number {
+	return lines.findIndex((l, i) => i >= from && re.test(l));
+}
+
+const grepLine = /grep\s+-(?:qiE|iqE)\s+'/;
+
+describe('docs/ci/ci.yml: preview-cleanup treats "preview not found" as done (#26)', () => {
+	const notFound = ['✘ [ERROR] Preview "pr-12" not found', 'The preview pr-12 does not exist', 'Could not find preview pr-12'];
+	const otherErrors = [
+		'Authentication error [code: 10000]',
+		'A request to the Cloudflare API failed. Internal Server Error',
+		'fetch failed',
+		'Could not find a wrangler.json, wrangler.jsonc, or wrangler.toml file',
+		'A request to the Cloudflare API (/accounts/abc/workers/scripts/stash-edge-staging/previews/pr-42) failed. Not Found [code: 10007]',
+		'✘ [ERROR] Worker "stash-edge-staging" not found',
+		'No environment found in configuration with name "staging"',
+	];
+
+	it('the delete step has a grep -qiE not-found pattern that matches the not-found wordings', () => {
+		const pattern = notFoundPattern(cleanupStep());
+		expect(pattern, "no grep -qiE '<pattern>' in the delete step").toBeDefined();
+		const re = new RegExp(pattern ?? '(?!)', 'i');
+		for (const text of notFound) expect(re.test(text), `pattern does not match: ${text}`).toBe(true);
+	});
+
+	it('the not-found pattern does not match other errors', () => {
+		const pattern = notFoundPattern(cleanupStep());
+		expect(pattern, "no grep -qiE '<pattern>' in the delete step").toBeDefined();
+		const re = new RegExp(pattern ?? '(?!)', 'i');
+		for (const text of otherErrors) expect(re.test(text), `pattern matches: ${text}`).toBe(false);
+	});
+
+	it('an else branch after the grep ends with exit 1', () => {
+		const lines = cleanupStep().split('\n');
+		const grep = lineIndex(lines, grepLine);
+		expect(grep, 'no grep line').toBeGreaterThan(-1);
+		const elseLine = lineIndex(lines, /^\s*else\s*$/, grep + 1);
+		expect(elseLine, 'no else after the grep').toBeGreaterThan(grep);
+		const exit = lineIndex(lines, /^\s*exit 1\s*$/, elseLine + 1);
+		expect(exit, 'no exit 1 in the else branch').toBeGreaterThan(elseLine);
+	});
+
+	it('neither the step nor the job has continue-on-error', () => {
+		expect(cleanupStep()).not.toBe('');
+		expect(cleanupStep()).not.toMatch(/continue-on-error/);
+		expect(job('preview-cleanup')).not.toMatch(/continue-on-error/);
+	});
+
+	it('no wrangler preview delete line ends in || true or || :', () => {
+		const lines = linesWith(yaml, 'wrangler preview delete');
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) expect(line).not.toMatch(/\|\|\s*(true|:)\s*$/);
+	});
+
+	it('the delete is checked inside if out=$(...); then', () => {
+		const lines = linesWith(cleanupStep(), 'wrangler preview delete');
+		expect(lines.length).toBe(1);
+		expect(lines[0]).toMatch(/if\s+\w+=\$\(npx wrangler preview delete/);
+		expect(lines[0]).toMatch(/2>&1\)\s*;\s*then\s*$/);
+	});
+
+	it('a ::notice line follows the grep', () => {
+		const lines = cleanupStep().split('\n');
+		const grep = lineIndex(lines, grepLine);
+		expect(grep, 'no grep line').toBeGreaterThan(-1);
+		expect(lineIndex(lines, /::notice/, grep + 1), 'no ::notice after the grep').toBeGreaterThan(grep);
+	});
+});
+
+describe('docs/ci/ci.yml: points to the staging reset (#26)', () => {
+	it('one comment line names both Staging reset and PROGRESS.md', () => {
+		const comments = ciText.split('\n').filter((l) => l.trimStart().startsWith('#'));
+		expect(comments.some((l) => l.includes('Staging reset') && l.includes('PROGRESS.md'))).toBe(true);
+	});
+});
