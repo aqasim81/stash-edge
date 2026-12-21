@@ -608,7 +608,7 @@ describe('ProcessLink Workflow: an empty or failed summary does not fail the lin
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('ends done with summary NULL when summarise returns { summary: null }; no fallback', async () => {
+	it('runs summarise (fallback) when summarise returns { summary: null }, and stores its text', async () => {
 		mockSiteverify(true);
 		const id = 'workflow-summary-empty-1';
 
@@ -618,7 +618,26 @@ describe('ProcessLink Workflow: an empty or failed summary does not fail the lin
 		});
 
 		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: null });
-		await expectNoResult(instance, STEP.summariseFallback);
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: 'Fallback text.' });
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBe('Fallback text.');
+		expect(link?.title).toBe('T');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+	});
+
+	it('ends done with summary NULL and error NULL when summarise and summarise (fallback) both return { summary: null }', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-summary-empty-both-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-empty-both', {
+			summarise: { result: { summary: null } },
+			summariseFallback: { result: { summary: null } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: null });
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: null });
 		const link = await getLink(id);
 		expect(link?.status).toBe('done');
 		expect(link?.summary).toBeNull();

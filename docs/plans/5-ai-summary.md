@@ -157,7 +157,8 @@ Steps of #4 and #29 are unchanged; the summary steps come between `screenshot` a
   `summary = null`; the link still ends `done`. The `gateway` field makes a missing `AI_GATEWAY` var visible in Workers
   Logs. The log is outside a step: on a replay it can repeat, which is harmless (the same pattern as
   `objects_not_removed`).
-- An empty answer is not an error: the step returns `{ summary: null }` (logged `summary_empty`), no fallback, no retry.
+- An empty answer is not an error: the step returns `{ summary: null }` (logged `summary_empty`), no retry; the
+  `summarise (fallback)` step then runs (Auto-decision 12).
 - Only the summary steps are wrapped this way; every other failure still ends `failed` as today.
 - The summary steps run after `screenshot`, so a link that fails earlier spends no AI call.
 - Their input is the `{ title, text }` of the page step (8000 characters at most); the full Markdown stays in R2. Their
@@ -305,6 +306,14 @@ the pull request. A decision marked OPEN stopped the run.
     an unset `AI_GATEWAY` var must not silently bypass the gateway; the error ends in `summary_failed` with the
     gateway field, and the link still ends `done`. Alternative: call the model without a gateway. Two other review
     suggestions (no retry of permanent AI errors, typed model inputs) went to Follow-ups.
+12. **Code review: an empty answer from the main model now runs `summarise (fallback)`.** Why: the main model is a
+    reasoning model; when its reasoning uses up `max_completion_tokens` the answer is empty, and the fallback model
+    would still give a summary. Changes Design ("no fallback" on an empty answer) and the empty-summary Workflow test
+    (rewritten by the test-writer). Alternative: keep the plan's "no fallback" and only raise the token budget.
+13. **Code review: summary step retries wait 30 s, then 60 s (was 5 s, 10 s).** Why: a 429 from the gateway's
+    60-second sliding rate limit used up all retries of both steps inside one window and left the link without a
+    summary. Cost: a failing summary delays `mark done` by up to about 3 minutes. Alternative: a separate longer
+    backoff only for 429 errors.
 
 ## Follow-ups
 
