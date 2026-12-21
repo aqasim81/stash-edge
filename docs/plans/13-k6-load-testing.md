@@ -22,8 +22,8 @@ From the docs-researcher (2026-12-21).
   give no bound on the overshoot. `simple.period` must be 10 or 60. The docs advise against IP addresses as keys; that
   is advice, not a rule (our single-owner app keys saves by `cf-connecting-ip`, unchanged here).
   [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
-  → `save.js` cannot assert a 429 on exactly save 21. It asserts that 429s come, and reports after how many accepted
-  saves the first one came.
+  → `save.js` cannot assert a 429 on exactly save 21. It asserts that 429s come, and reports the position (1-based request
+  number) of the first one.
 - **Turnstile test keys:** the always-pass test secret `1x0000000000000000000000000000000AA` accepts only the dummy
   token `XXXX.DUMMY.TOKEN.XXXX`; production secrets reject it. A passing test siteverify returns
   `hostname: "example.com"` (`src/turnstile.ts` checks no hostname or action, so nothing changes).
@@ -40,10 +40,10 @@ From the docs-researcher (2026-12-21).
   No Cloudflare page covers load testing a Worker on `workers.dev`, or says whether 50 virtual users from one IP trip
   these rules. **Not confirmed by the docs**; the scripts count anything other than 200/429 (see Design) so a
   challenge shows in the report.
-- **Workers Free limits** for one run (about 6,000 to 10,000 requests):
+- **Workers Free limits** for one run (up to about 14,000 requests: about 7,100 iterations of 2 requests; corrected in review):
   - Workers: 100,000 requests a day (then error 1027); 10 ms CPU per request, and waiting on D1, KV or fetch does
     not count. [limits](https://developers.cloudflare.com/workers/platform/limits/)
-  - D1: 5M rows read a day, enforced since 2026-09-01. About 5,000 list calls × 50 rows = 0.25M.
+  - D1: 5M rows read a day, enforced since 2026-09-01. About 7,100 list calls × 50 rows = 0.35M.
     [pricing](https://developers.cloudflare.com/d1/platform/pricing/)
   - KV: 100,000 reads a day. [limits](https://developers.cloudflare.com/kv/platform/limits/)
   - Workers AI: 10,000 neurons a day. `SEARCH_LIMITER` (10 misses a minute per IP) keeps embeddings to about 20 a
@@ -210,12 +210,12 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
       allowed paths"). Both apply: the plan stage ends BLOCKED for it, and the build stage checks the pattern
       again first as a backstop and ends with `BLOCKED: runner does not allow load/` while it is missing
       (Auto-decision 6).
-- [ ] 1. `load/lib.js`: `targetUrl`, `SEARCH_QUERIES`, `searchUrl`, `isServerError`, `readReport`, `saveCounts`,
+- [x] 1. `load/lib.js`: `targetUrl`, `SEARCH_QUERIES`, `searchUrl`, `isServerError`, `readReport`, `saveCounts`,
       `saveRunResult`, `saveReport`, each with JSDoc types; the `test/load.test.ts` cases for them pass. The text
       tests on `read.js`, `save.js` and the report stay red until slices 2 and 3 (expected in this flow).
-- [ ] 2. `load/read.js` and `load/save.js` as in Design; the text tests pass; `npm run check` is green (ESLint
+- [x] 2. `load/read.js` and `load/save.js` as in Design; the text tests pass; `npm run check` is green (ESLint
       `no-undef` with the `/* global */` line, Prettier).
-- [ ] 3. `docs/load-report.md` ("Not run yet", tables, commands), `load/README.md`, PROGRESS.md (section 18 built,
+- [x] 3. `docs/load-report.md` ("Not run yet", tables, commands), `load/README.md`, PROGRESS.md (section 18 built,
       demo step, decisions log lines); the report tests pass.
 - [ ] 4. (manual) Ahmad: install k6, run both scripts against a pull request preview, fill in `docs/load-report.md`
       (Commands for Ahmad).
@@ -227,7 +227,7 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
 | 18 (#13)  | **Before the build stage of #13:** add `load/` to `ALLOWED_PATHS_RE` in `scripts/auto/run_issue.sh` and to the code pattern of `.claude/hooks/commit-gate.mjs` (recommended, rule 6), commit on a branch, pull request, merge (as #47 did for `eval/`); then run #13 again. The plan stage stopped with `BLOCKED` for this                                                                                                                                                                          |
 | 18 (#13)  | No remote resource to create (k6 runs on your machine against an existing preview)                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 18 (#13)  | Before the run: `brew install k6`. The staging setup of #3 is done (`STAGING_ENABLED`, `TURNSTILE_SECRET` test secret for staging and previews). Open any pull request and approve its `preview` run; note the URL `https://pr-<n>-stash-edge-staging.aqasim81.workers.dev`. On that URL save the first three sample links of `docs/CHECKLIST.md` and wait until they are `done` (search needs results). If `https://example.com/` shows as `failed` there, expect one more Workflow from `save.js` |
-| 18 (#13)  | `k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.aqasim81.workers.dev load/read.js` (about 3 minutes, about 6,000 requests), then, a minute later, `k6 run -e BASE_URL=<same> load/save.js`. Paste `/tmp/stash-load-read.md` and `/tmp/stash-load-save.md` into `docs/load-report.md`, note any challenge or unusual status under Notes, commit the report on a branch and open a pull request                                                                                                 |
+| 18 (#13)  | `k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.aqasim81.workers.dev load/read.js` (about 3 minutes, up to about 14,000 requests), then, a minute later, `k6 run -e BASE_URL=<same> load/save.js`. Paste `/tmp/stash-load-read.md` and `/tmp/stash-load-save.md` into `docs/load-report.md`, note any challenge or unusual status under Notes, commit the report on a branch and open a pull request                                                                                          |
 | 18 (#13)  | If `read.js` misses the 300 ms target or shows 5xx: open an issue with the report. If many requests are challenged (DDoS protection), note it and lower the target VUs only after recording that run                                                                                                                                                                                                                                                                                                |
 
 ## Risks and open questions
@@ -275,6 +275,21 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
    `BLOCKED: runner does not allow load/`; the run continues after Ahmad's one-line runner change on `main`.
    Alternative: put the scripts under `docs/load/` or `test/load/` (allowed paths), which changes the paths the issue
    and PRD 6.10 name, so it needs Ahmad's decision as well.
+
+7. **Build: the three slices were built together, then tested.** Why: `test/load.test.ts` imports `read.js`, `save.js`
+   and the report with static `?raw` imports, so the file cannot load (and no `lib.js` test can run) until all three
+   exist. Alternative: placeholder files in slice 1.
+8. **Build details left open by the plan.** `save.js` counts a 5xx only in `server_errors`, not also in `other`
+   (`other` = neither 200/201, 429 nor 5xx). `targetUrl` also refuses a port, query, fragment or credentials in
+   `BASE_URL` (a bare origin only). `read.js`'s `setup()` aborts when an answer is not 200 or its `results` array is
+   empty. Report rows: p95 rounded to whole ms, error rate in percent with 2 decimals, a missing first 429 shown as
+   `none`; the report's `save.js` table has an `Other` column to match `saveReport`.
+
+9. **Ship review: `targetUrl` checks `BASE_URL` with a regular expression instead of `new URL()`.** Why: the reviewer
+   found that k6's runtime has no global `URL` (confirmed by the docs-researcher: only the jslib `url/1.0.0`; grafana/k6
+   #991 closed as not planned), so every valid preview would have been refused. Tests unchanged. Alternative: import
+   the jslib `URL` in `read.js` and `save.js` and pass it in. The `k6-summary` jslib stays at `0.0.2`, the version the
+   k6 custom-summary docs still use (`0.1.0` exists, without release notes); k6 is now 2.x, so Ahmad notes the version.
 
 ## Review notes
 
