@@ -347,14 +347,37 @@ export function fakeBrowser(script: Partial<Record<QuickActionName, BrowserAnswe
 /** The fake `toMarkdown` (single-document form). */
 export type ToMarkdownMock = Mock<(doc: MarkdownDocument) => Promise<ConversionResponse>>;
 
-/** A fake Workers AI binding whose `toMarkdown` gives `{ markdown }` as a success or `{ error }` as `format: 'error'`. */
-export function fakeAi(answer: { markdown: string } | { error: string }): { ai: Ai; toMarkdown: ToMarkdownMock } {
+/** One scripted answer of the fake `ai.run`: `{ answer }` resolves with that model output; `{ throws }` rejects. */
+export type AiRunAnswer = { answer: unknown } | { throws: Error };
+
+/** The fake `ai.run`: records each call's model, inputs and options (the gateway options live in the third argument). */
+export type RunMock = Mock<(model: string, inputs: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>>;
+
+/**
+ * What the fake Workers AI answers: `{ markdown }` / `{ error }` script `toMarkdown` (the page fallback of #4);
+ * `{ run }` scripts `ai.run`: one answer for every call, or a list answered in order (the last one repeats).
+ * The method without a script rejects, so a test never reaches the real Workers AI.
+ */
+export type FakeAiScript = { markdown: string } | { error: string } | { run: AiRunAnswer | AiRunAnswer[] };
+
+/** A fake Workers AI binding: `toMarkdown` and `run` answer from the script (see `FakeAiScript`). */
+export function fakeAi(script: FakeAiScript): { ai: Ai; toMarkdown: ToMarkdownMock; run: RunMock } {
 	const toMarkdown: ToMarkdownMock = vi.fn((doc: MarkdownDocument) => {
+		if ('run' in script) return Promise.reject(new Error('Unexpected toMarkdown call in a test'));
 		const base = { id: 'conv-1', name: doc.name, mimeType: doc.blob.type };
-		if ('error' in answer) return Promise.resolve({ ...base, format: 'error' as const, error: answer.error });
-		return Promise.resolve({ ...base, format: 'markdown' as const, tokens: 10, data: answer.markdown });
+		if ('error' in script) return Promise.resolve({ ...base, format: 'error' as const, error: script.error });
+		return Promise.resolve({ ...base, format: 'markdown' as const, tokens: 10, data: script.markdown });
 	});
-	return { ai: { toMarkdown } as unknown as Ai, toMarkdown };
+	let calls = 0;
+	const run: RunMock = vi.fn(() => {
+		if (!('run' in script)) return Promise.reject(new Error('Unexpected Workers AI run in a test'));
+		const list = Array.isArray(script.run) ? script.run : [script.run];
+		const answer = list[Math.min(calls, list.length - 1)];
+		calls++;
+		if ('throws' in answer) return Promise.reject(answer.throws);
+		return Promise.resolve(answer.answer);
+	});
+	return { ai: { toMarkdown, run } as unknown as Ai, toMarkdown, run };
 }
 
 /** The part of a Workflow instance modifier these helpers use. */
@@ -369,7 +392,8 @@ export const PACING_SLEEPS = [{ name: 'pace browser run' }, { name: 'wait for br
 /**
  * Mocks the ProcessLink steps that call outside services (DNS over HTTPS, Browser Run, the site, Workers AI) with
  * successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome or Workers AI. The
- * fallback steps are mocked too, in case they run. The two pacing sleeps are disabled by name.
+ * fallback steps are mocked too, in case they run. The summary steps (#5) return `{ summary: 'A summary.' }`. The two
+ * pacing sleeps are disabled by name.
  */
 export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg'): Promise<void> {
 	const finalUrl = 'https://example.com/';
@@ -381,4 +405,7 @@ export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'sc
 	await m.mockStepResult({ name: 'read page' }, { title, text: 'page text', finalUrl });
 	await m.mockStepResult({ name: 'fetch page (fallback)' }, { key: 'pages/test.html', finalUrl });
 	await m.mockStepResult({ name: 'convert page (fallback)' }, { title, text: 'page text' });
+	// The summary steps return an object, never a bare null, so the mock is always used (#5).
+	await m.mockStepResult({ name: 'summarise' }, { summary: 'A summary.' });
+	await m.mockStepResult({ name: 'summarise (fallback)' }, { summary: 'A summary.' });
 }

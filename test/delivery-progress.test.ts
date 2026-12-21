@@ -44,3 +44,12 @@ describe('PROGRESS.md: the staging reset (#26)', () => {
 		expect(line).not.toContain('my-stash ');
 	});
 });
+
+describe('PROGRESS.md: the demo step "open AI Gateway logs and costs" (#5)', () => {
+	it('the Demo script has a line with AI Gateway, logs and cost', () => {
+		const demo = section(progress, 'Demo script (fill in as milestones land)');
+		expect(demo, 'no ## Demo script heading').not.toBe('');
+		const lines = demo.split('\n').filter((l) => l.includes('AI Gateway') && l.includes('logs') && l.includes('cost'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});

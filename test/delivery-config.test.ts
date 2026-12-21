@@ -33,6 +33,7 @@ type Bindings = {
 	r2_buckets?: R2Entry[];
 	browser?: { binding?: string };
 	ai?: { binding?: string };
+	vars?: Record<string, unknown>;
 };
 
 /** An environment: its own Worker name, bindings and (staging only) a previews block. */
@@ -283,5 +284,31 @@ describe('wrangler.jsonc: SCREENSHOTS (R2), BROWSER (Browser Run) and AI (Worker
 		expect(screenshots(previews)?.bucket_name).toBe('stash-screenshots-staging');
 		expect(previews?.browser).toBeUndefined();
 		expect(previews?.ai).toBeUndefined();
+	});
+});
+
+describe('wrangler.jsonc: AI_GATEWAY var, the AI Gateway every summary call goes through (#5)', () => {
+	const previews = staging?.previews;
+
+	it('the top level sets AI_GATEWAY to stash', () => {
+		expect(config.vars?.AI_GATEWAY).toBe('stash');
+	});
+
+	it('production sets AI_GATEWAY to stash', () => {
+		expect(production?.vars?.AI_GATEWAY).toBe('stash');
+	});
+
+	it("production's vars equal the top level (a bare deploy changes nothing)", () => {
+		expect(production?.vars).toBeDefined();
+		expect(production?.vars).toEqual(config.vars);
+	});
+
+	it('staging sets AI_GATEWAY to stash-staging', () => {
+		expect(staging?.vars?.AI_GATEWAY).toBe('stash-staging');
+	});
+
+	it('previews set no AI_GATEWAY (they never run the Workflow)', () => {
+		expect(previews).toBeDefined();
+		expect(previews?.vars?.AI_GATEWAY).toBeUndefined();
 	});
 });
