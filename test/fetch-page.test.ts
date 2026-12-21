@@ -374,3 +374,80 @@ describe('assertFetchable()', () => {
 		},
 	);
 });
+
+describe('fetchPage(url, checkHost): every hop is checked before it is fetched (#48)', () => {
+	/** A `checkHost` that records each hostname with the number of fetches made so far, after a short await. */
+	function recordingCheck(fetchSpy: ReturnType<typeof mockFetch>, refuse?: string) {
+		const seen: [hostname: string, fetchesBefore: number][] = [];
+		const checkHost = vi.fn(async (hostname: string) => {
+			await new Promise((r) => setTimeout(r, 5));
+			seen.push([hostname, fetchSpy.mock.calls.length]);
+			if (hostname === refuse) throw new NonRetryableError(`blocked_address: ${hostname} resolves to 127.0.0.1`);
+		});
+		return { seen, checkHost };
+	}
+
+	it('calls checkHost with the start host and the redirect host, each before (and awaited before) that hop is fetched', async () => {
+		const fetchSpy = mockFetch('pass', {
+			'https://start.example/go': redirectTo('https://target.example/page'),
+			'https://target.example/page': htmlPage('Target'),
+		});
+		const { seen, checkHost } = recordingCheck(fetchSpy);
+
+		const { html, finalUrl } = await fetchPage('https://start.example/go', checkHost);
+
+		expect(extractTitle(html)).toBe('Target');
+		expect(finalUrl).toBe('https://target.example/page');
+		expect(seen).toEqual([
+			['start.example', 0],
+			['target.example', 1],
+		]);
+		expect(fetchedUrls(fetchSpy)).toEqual(['https://start.example/go', 'https://target.example/page']);
+	});
+
+	it('a checkHost that throws for the start host stops it with that error and no fetch', async () => {
+		const fetchSpy = mockFetch('pass', { 'https://127.0.0.1.nip.io/': htmlPage('Nip') });
+		const { checkHost } = recordingCheck(fetchSpy, '127.0.0.1.nip.io');
+
+		const error = await rejection(fetchPage('https://127.0.0.1.nip.io/', checkHost));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toBe('blocked_address: 127.0.0.1.nip.io resolves to 127.0.0.1');
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('a checkHost that throws for the redirect host stops it after the first fetch, before the second', async () => {
+		const fetchSpy = mockFetch('pass', {
+			'https://start.example/go': redirectTo('https://internal.example/admin'),
+			'https://internal.example/admin': htmlPage('Admin'),
+		});
+		const { seen, checkHost } = recordingCheck(fetchSpy, 'internal.example');
+
+		const error = await rejection(fetchPage('https://start.example/go', checkHost));
+
+		expect(error.message).toContain('blocked_address: internal.example');
+		expect(seen.map(([host]) => host)).toEqual(['start.example', 'internal.example']);
+		expect(fetchedUrls(fetchSpy)).toEqual(['https://start.example/go']);
+	});
+
+	it('runs assertFetchable first: a private IP literal is refused without calling checkHost', async () => {
+		const fetchSpy = mockFetch();
+		const { checkHost } = recordingCheck(fetchSpy);
+
+		const error = await rejection(fetchPage('http://127.0.0.1/', checkHost));
+
+		expect(error.message).toContain('blocked_address');
+		expect(checkHost).not.toHaveBeenCalled();
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('without checkHost the fetch calls are as before: one per hop, nothing else', async () => {
+		const fetchSpy = mockFetch('pass', {
+			'https://start.example/go': redirectTo('https://target.example/page'),
+			'https://target.example/page': htmlPage('Target'),
+		});
+
+		expect(extractTitle((await fetchPage('https://start.example/go')).html)).toBe('Target');
+		expect(fetchedUrls(fetchSpy)).toEqual(['https://start.example/go', 'https://target.example/page']);
+	});
+});
