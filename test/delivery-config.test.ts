@@ -107,6 +107,8 @@ const PROD_VALUES = [
 	// #9: the production OAuth KV namespace and the production LOGIN_LIMITER namespace.
 	PROD_OAUTH_KV_ID,
 	'1009',
+	// #41: the production OAUTH_LIMITER namespace.
+	'1011',
 ];
 
 /** Returns the D1 entry bound as `DB`. */
@@ -154,19 +156,20 @@ function leafValues(value: unknown): string[] {
 }
 
 describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
-	// CHAT_LIMITER: #8. LOGIN_LIMITER: #9.
+	// CHAT_LIMITER: #8. LOGIN_LIMITER: #9. OAUTH_LIMITER: #41.
 	const expected = [
 		'CHAT_LIMITER',
 		'DB',
 		'LINKS_QUEUE',
 		'LOGIN_LIMITER',
+		'OAUTH_LIMITER',
 		'PROCESS_LINK',
 		'REINDEX_LIMITER',
 		'SAVE_LIMITER',
 		'SEARCH_LIMITER',
 	];
 
-	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, LOGIN_LIMITER, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
+	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, LOGIN_LIMITER, OAUTH_LIMITER, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
 		expect(bindingNames(config)).toEqual(expected);
 	});
 
@@ -466,20 +469,20 @@ describe('wrangler.jsonc: SEARCH_LIMITER and REINDEX_LIMITER rate limiters (#35)
 		expect(production?.ratelimits).toEqual(config.ratelimits);
 	});
 
-	it("the five limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8, LOGIN_LIMITER #9)", () => {
+	it("the six limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8, LOGIN_LIMITER #9, OAUTH_LIMITER #41)", () => {
 		for (const [label, b] of blocks) {
-			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER', 'LOGIN_LIMITER'].map(
+			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER', 'LOGIN_LIMITER', 'OAUTH_LIMITER'].map(
 				(name) => namedLimiter(b, name)?.namespace_id,
 			);
 			for (const id of ids) expect(id, `${label}: a limiter has no namespace_id`).toEqual(expect.any(String));
-			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(5);
+			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(6);
 		}
 	});
 
-	it('no production limiter id (1001, 1003, 1005, 1007, 1009) appears in previews', () => {
+	it('no production limiter id (1001, 1003, 1005, 1007, 1009, 1011) appears in previews', () => {
 		const ids = (previews?.ratelimits ?? []).map((r) => r.namespace_id);
-		expect(ids.length).toBe(5);
-		for (const prod of ['1001', '1003', '1005', '1007', '1009']) expect(ids).not.toContain(prod);
+		expect(ids.length).toBe(6);
+		for (const prod of ['1001', '1003', '1005', '1007', '1009', '1011']) expect(ids).not.toContain(prod);
 	});
 });
 
@@ -603,5 +606,36 @@ describe('wrangler.jsonc: the Worker answers the MCP and OAuth paths before Stat
 		const paths = config.assets?.run_worker_first;
 		expect(Array.isArray(paths)).toBe(true);
 		expect(paths).toEqual(expect.arrayContaining(['/api/*', '/mcp', '/authorize', '/oauth/*', '/.well-known/*']));
+	});
+});
+
+describe('wrangler.jsonc: OAUTH_LIMITER, 10 sign-in page loads and registrations a minute per IP (#41)', () => {
+	const previews = staging?.previews;
+
+	it('allows 10 a minute (simple { limit: 10, period: 60 }) in every block', () => {
+		for (const [label, b] of [
+			['top level', config],
+			['production', production],
+			['staging', staging],
+			['previews', previews],
+		] as const) {
+			expect(namedLimiter(b, 'OAUTH_LIMITER')?.simple, label).toEqual({ limit: 10, period: 60 });
+		}
+	});
+
+	it('is namespace 1011 at the top level and in production, 1012 in staging and previews', () => {
+		expect(namedLimiter(config, 'OAUTH_LIMITER')?.namespace_id).toBe('1011');
+		expect(namedLimiter(production, 'OAUTH_LIMITER')?.namespace_id).toBe('1011');
+		expect(namedLimiter(staging, 'OAUTH_LIMITER')?.namespace_id).toBe('1012');
+		expect(namedLimiter(previews, 'OAUTH_LIMITER')?.namespace_id).toBe('1012');
+	});
+
+	it('production OAUTH_LIMITER equals the top level (a bare deploy changes nothing)', () => {
+		expect(namedLimiter(production, 'OAUTH_LIMITER')).toEqual(namedLimiter(config, 'OAUTH_LIMITER'));
+	});
+
+	it("'1011' is in PROD_VALUES, so previews cannot hold it", () => {
+		expect(PROD_VALUES).toContain('1011');
+		expect(leafValues(previews)).not.toContain('1011');
 	});
 });

@@ -597,30 +597,89 @@ export function fakeKv(): FakeKv {
  */
 export const MCP_TEST_PASSWORD = 'stash-test-owner-password-4d81c2';
 
-/** The origin the MCP tests call; the OAuth resource is this origin + `/mcp` (#9). */
-export const MCP_ORIGIN = 'https://stash.test';
+/**
+ * The origin the MCP tests call; the OAuth resource is this origin + `/mcp` (#9). A `workers.dev` host, because only
+ * known hosts get an OAuth provider (#41).
+ */
+export const MCP_ORIGIN = 'https://stash-edge.stash-test.workers.dev';
+
+/** A second known host (a preview's `pr-<n>-…` name), for the "other origin" cases (#41). */
+export const OTHER_ORIGIN = 'https://pr-1-stash-edge-staging.stash-test.workers.dev';
 
 /** The redirect URI the test OAuth client registers (never fetched: the tests read the 302 `Location`). */
 export const MCP_CALLBACK = 'https://client.example/callback';
 
-/** A fake `LOGIN_LIMITER` that allows every call, so sign-ins in unrelated cases are never refused (#9). */
-export type McpTestEnv = TestEnv & { loginLimiter: FakeLimiter };
+/**
+ * The MCP test env with its always-allow `LOGIN_LIMITER` (#9) and `OAUTH_LIMITER` (#41) fakes, so sign-ins in unrelated
+ * cases are never refused.
+ */
+export type McpTestEnv = TestEnv & { loginLimiter: FakeLimiter; oauthLimiter: FakeLimiter };
 
 /**
  * A test env for the MCP server and its OAuth (#9): `makeTestEnv` (fake queue, save and search limiters, Vectorize)
- * plus an always-allow `LOGIN_LIMITER`; the real local D1, `OAUTH_KV` and `STASH_AGENT`; `MCP_OWNER_PASSWORD` from the
- * real env. `overrides` replace bindings (for example `AI`, `CACHE`, `DB`).
+ * plus always-allow `LOGIN_LIMITER` and `OAUTH_LIMITER` (#41) fakes; the real local D1, `OAUTH_KV` and `STASH_AGENT`;
+ * `MCP_OWNER_PASSWORD` from the real env. `overrides` replace bindings (for example `AI`, `CACHE`, `DB`).
  */
 export function makeMcpTestEnv(overrides: Record<string, unknown> = {}): McpTestEnv {
 	const base = makeTestEnv();
 	const loginLimiter = fakeLimiter(true);
-	const testEnv: Env = { ...base.env, LOGIN_LIMITER: loginLimiter.limiter, ...overrides };
-	return { ...base, env: testEnv, loginLimiter };
+	const oauthLimiter = fakeLimiter(true);
+	// Cast: OAUTH_LIMITER is added to `Env` by `wrangler types` once the binding exists (#41).
+	const testEnv = {
+		...base.env,
+		LOGIN_LIMITER: loginLimiter.limiter,
+		OAUTH_LIMITER: oauthLimiter.limiter,
+		...overrides,
+	} as unknown as Env;
+	return { ...base, env: testEnv, loginLimiter, oauthLimiter };
 }
 
-/** Sends a request for `path` on `origin` (default `MCP_ORIGIN`) through the worker and waits for its background work. */
+/** The name of the trusted-device cookie the sign-in sets (#41). */
+export const DEVICE_COOKIE = '__Host-stash-device';
+
+/** The `Set-Cookie` header of the trusted-device cookie in a response, or null (#41). */
+export function deviceSetCookie(res: Response): string | null {
+	return res.headers.getSetCookie().find((c) => c.startsWith(`${DEVICE_COOKIE}=`)) ?? null;
+}
+
+/** The `name=value` part of the trusted-device cookie in a response's `Set-Cookie` headers, or null (#41). */
+export function deviceCookie(res: Response): string | null {
+	const header = deviceSetCookie(res);
+	return header ? header.split(';')[0] : null;
+}
+
+/** SHA-256 of a string as lowercase hex. */
+export async function sha256Hex(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The `OAUTH_KV` key of a trusted device: `device:<SHA-256 hex of "<id>:<password>">` (#41). */
+export async function deviceKey(id: string, password: string): Promise<string> {
+	return `device:${await sha256Hex(`${id}:${password}`)}`;
+}
+
+/** Every key in a KV namespace (all pages). */
+export async function listKvKeys(kv: KVNamespace, prefix?: string): Promise<string[]> {
+	const keys: string[] = [];
+	let cursor: string | undefined;
+	for (;;) {
+		const page = await kv.list({ prefix, cursor });
+		keys.push(...page.keys.map((k) => k.name));
+		if (page.list_complete) return keys;
+		cursor = page.cursor;
+	}
+}
+
+/**
+ * Sends a request for `path` on `origin` (default `MCP_ORIGIN`) through the worker and waits for its background work.
+ * The `Host` header is set to the origin's host, as on a real request: on `*.workers.dev` the Agents SDK's MCP handler
+ * refuses (403) a request whose `Host` does not match (DNS rebinding protection) (#41).
+ */
 export function callPath(testEnv: Env, path: string, init: RequestInit = {}, origin = MCP_ORIGIN): Promise<Response> {
-	return callFetch(new IncomingRequest(`${origin}${path}`, init as RequestInit<IncomingRequestCfProperties>), testEnv);
+	const headers = new Headers(init.headers);
+	if (!headers.has('host')) headers.set('host', new URL(origin).host);
+	return callFetch(new IncomingRequest(`${origin}${path}`, { ...init, headers } as RequestInit<IncomingRequestCfProperties>), testEnv);
 }
 
 /** What a test OAuth client registers: its name, redirect URIs and the origin it registers on. */
@@ -664,7 +723,10 @@ export async function pkcePair(): Promise<{ verifier: string; challenge: string 
 	return { verifier, challenge: base64url(new Uint8Array(digest)) };
 }
 
-/** The parameters of a `GET /authorize` request. `scope: null` leaves the parameter out. */
+/**
+ * The parameters of a `GET /authorize` request. `scope: null` leaves the parameter out; `resource: false` leaves the
+ * `resource` parameter out (#41).
+ */
 export type AuthorizeParams = {
 	clientId: string;
 	challenge: string;
@@ -672,9 +734,10 @@ export type AuthorizeParams = {
 	redirectUri?: string;
 	scope?: string | null;
 	origin?: string;
+	resource?: boolean;
 };
 
-/** The query string of `GET /authorize` (code flow, S256, the resource `<origin>/mcp`). */
+/** The query string of `GET /authorize` (code flow, S256, the resource `<origin>/mcp` unless `resource: false`). */
 export function authorizeQuery(p: AuthorizeParams): string {
 	const origin = p.origin ?? MCP_ORIGIN;
 	const q = new URLSearchParams({
@@ -684,8 +747,8 @@ export function authorizeQuery(p: AuthorizeParams): string {
 		code_challenge: p.challenge,
 		code_challenge_method: 'S256',
 		state: p.state ?? 'state-123',
-		resource: `${origin}/mcp`,
 	});
+	if (p.resource !== false) q.set('resource', `${origin}/mcp`);
 	if (p.scope !== null) q.set('scope', p.scope ?? 'stash');
 	return q.toString();
 }
@@ -706,9 +769,17 @@ export function hiddenField(html: string, name: string): string | null {
 	return null;
 }
 
-/** The `name=value` part of the consent cookie in a response's `Set-Cookie` headers, or null. */
+/** True for a `Set-Cookie` value that clears its cookie (empty value or `Max-Age=0`). */
+export function isClearingCookie(setCookie: string): boolean {
+	return /^[^=]+=\s*(;|$)/.test(setCookie) || /;\s*Max-Age=0\b/i.test(setCookie);
+}
+
+/**
+ * The `name=value` part of the consent cookie a response sets, or null. A cookie being cleared (a wrong password
+ * clears the old consent cookie and sets a new one, #41) is skipped.
+ */
 export function consentCookie(res: Response): string | null {
-	const cookie = res.headers.getSetCookie().find((c) => c.startsWith(CONSENT_COOKIE_PREFIX));
+	const cookie = res.headers.getSetCookie().find((c) => c.startsWith(CONSENT_COOKIE_PREFIX) && !isClearingCookie(c));
 	return cookie ? cookie.split(';')[0] : null;
 }
 
@@ -750,10 +821,13 @@ export function submitConsent(testEnv: Env, s: ConsentSubmit): Promise<Response>
 	return callPath(testEnv, `/authorize?${s.query}`, { method: 'POST', headers, body: form.toString() }, s.origin);
 }
 
-/** Exchanges a code at `POST /oauth/token` (public client, PKCE verifier); `scope` asks for fewer scopes. */
+/**
+ * Exchanges a code at `POST /oauth/token` (public client, PKCE verifier); `scope` asks for fewer scopes. No `resource`
+ * parameter is sent unless `resource` is given (#41).
+ */
 export function exchangeCode(
 	testEnv: Env,
-	p: { code: string; verifier: string; clientId: string; redirectUri?: string; scope?: string; origin?: string },
+	p: { code: string; verifier: string; clientId: string; redirectUri?: string; scope?: string; origin?: string; resource?: string },
 ): Promise<Response> {
 	const body = new URLSearchParams({
 		grant_type: 'authorization_code',
@@ -763,12 +837,35 @@ export function exchangeCode(
 		redirect_uri: p.redirectUri ?? MCP_CALLBACK,
 	});
 	if (p.scope !== undefined) body.set('scope', p.scope);
+	if (p.resource !== undefined) body.set('resource', p.resource);
 	return callPath(
 		testEnv,
 		'/oauth/token',
 		{ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: body.toString() },
 		p.origin,
 	);
+}
+
+/** Sends a refresh token to `POST /oauth/token` on `origin` (public client, no `resource` parameter) (#41). */
+export function refreshAt(testEnv: Env, p: { refreshToken: string; clientId: string; origin?: string }): Promise<Response> {
+	const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: p.refreshToken, client_id: p.clientId });
+	return callPath(
+		testEnv,
+		'/oauth/token',
+		{ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: body.toString() },
+		p.origin,
+	);
+}
+
+/** Registers a client and opens its sign-in page on `origin`; returns the page, the client id and the PKCE verifier. */
+export async function openSignInPage(
+	testEnv: Env,
+	opts: { state?: string; scope?: string | null; origin?: string; resource?: boolean } = {},
+): Promise<ConsentStart & { clientId: string; verifier: string }> {
+	const clientId = await registerClient(testEnv, { origin: opts.origin });
+	const { verifier, challenge } = await pkcePair();
+	const start = await startConsent(testEnv, { clientId, challenge, ...opts });
+	return { ...start, clientId, verifier };
 }
 
 /** The token endpoint's answer. */
