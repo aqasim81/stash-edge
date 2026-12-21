@@ -196,6 +196,10 @@ function askQuestion(event) {
 		$('conversation').append(chatItem({ role: 'error', text: 'Not connected. Try again in a moment.' }));
 		return;
 	}
+	if (pendingReply) {
+		$('conversation').append(chatItem({ role: 'error', text: 'Wait for the answer, then ask again.' }));
+		return;
+	}
 	const message = { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] };
 	socket.send(JSON.stringify(chatRequestFrame(crypto.randomUUID(), [message])));
 	pendingReply = chatItem({ role: 'assistant', text: '' });

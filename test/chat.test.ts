@@ -284,6 +284,27 @@ describe('chatPrompt(question, sources, history): the messages for the model (#8
 		for (let i = 0; i < 4; i++) expect(text).not.toContain(`history-item-0${i}`);
 		for (let i = 4; i < 10; i++) expect(text).toContain(`history-item-${String(i).padStart(2, '0')}`);
 	});
+
+	it('drops the citations and the Links used: list of earlier answers (they number an older retrieval)', () => {
+		const history = [
+			message('user', 'First?'),
+			message('assistant', 'Old answer [3].\n\nLinks used:\n[3] Old title — https://old.example'),
+		];
+
+		const prompt = chatPrompt('Now?', sources, history);
+		const earlier = prompt.slice(1, -1);
+
+		expect(earlier[1]).toEqual({ role: 'assistant', content: 'Old answer.' });
+		expect(allText(earlier)).not.toContain('https://old.example');
+	});
+
+	it('leaves out earlier questions longer than MAX_QUESTION_CHARS', () => {
+		const long = 'x'.repeat(MAX_QUESTION_CHARS + 1);
+
+		const text = allText(chatPrompt('Now?', sources, [message('user', long), message('assistant', 'Ask in at most 500 characters.')]));
+
+		expect(text).not.toContain(long);
+	});
 });
 
 describe('linksUsed(answer, sources) (#8)', () => {

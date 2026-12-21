@@ -69,15 +69,28 @@ function sourceBlock(source: SearchResult, n: number): string {
 }
 
 /**
+ * An earlier message as history: an assistant reply without its `Links used:` list and `[n]` citations (they number an
+ * older retrieval); a user question longer than `MAX_QUESTION_CHARS` (refused, never answered) is left out as `''`.
+ */
+function historyText(message: UIMessage): string {
+	const text = messageText(message);
+	if (message.role === 'user') return text.length > MAX_QUESTION_CHARS ? '' : text;
+	return text
+		.split('\n\nLinks used:')[0]
+		.replace(/\s*\[\d+\]/g, '')
+		.trim();
+}
+
+/**
  * The messages for the model: the system prompt with the numbered sources, the last `HISTORY_MESSAGES` earlier
- * messages as plain text, then the question.
+ * messages as plain text (`historyText`), then the question.
  */
 export function chatPrompt(question: string, sources: readonly SearchResult[], history: readonly UIMessage[]): PromptMessage[] {
 	const links = sources.map((source, i) => sourceBlock(source, i + 1)).join('\n\n');
 	const earlier = history
 		.filter((message) => message.role === 'user' || message.role === 'assistant')
 		.slice(-HISTORY_MESSAGES)
-		.map((message) => ({ role: message.role as 'user' | 'assistant', content: messageText(message) }))
+		.map((message) => ({ role: message.role as 'user' | 'assistant', content: historyText(message) }))
 		.filter((message) => message.content !== '');
 	return [{ role: 'system', content: `${SYSTEM_PROMPT}\n\nSaved links:\n\n${links}` }, ...earlier, { role: 'user', content: question }];
 }
