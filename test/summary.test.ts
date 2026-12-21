@@ -531,3 +531,43 @@ describe('src/summary.ts: two typed model calls, no cast on the inputs (#32)', (
 		expect(summarySource).toContain(call);
 	});
 });
+
+describe('guardrailsCode(message): only the documented gateway block messages match (#38)', () => {
+	it.each([
+		[2016, 'Prompt blocked due to security configurations', '2016: Prompt blocked due to security configurations'],
+		[2016, 'with AiGatewayError: in front', 'AiGatewayError: 2016: Prompt blocked due to security configurations'],
+		[
+			2016,
+			'with NonRetryableError: AiGatewayError: in front',
+			'NonRetryableError: AiGatewayError: 2016: Prompt blocked due to security configurations',
+		],
+		[2017, 'Response blocked due to security configurations', '2017: Response blocked due to security configurations'],
+		[2017, 'with AiGatewayError: in front', 'AiGatewayError: 2017: Response blocked due to security configurations'],
+		[
+			2017,
+			'with NonRetryableError: AiGatewayError: in front',
+			'NonRetryableError: AiGatewayError: 2017: Response blocked due to security configurations',
+		],
+	])('gives %i for "%s"', (code, _label, text) => {
+		expect(summaryModule.guardrailsCode(text)).toBe(code);
+		expect(isPermanentAiError(text)).toBe(true);
+	});
+
+	it.each([
+		['a D1 error with 2016 and blocked', 'D1_ERROR: 2016 rows blocked by constraint'],
+		['a Vectorize error with code 2016 and blocked', 'VECTOR_QUERY_ERROR (code = 2016): request blocked'],
+		['a count followed by blocked', '2016 requests were blocked'],
+		['the message in lower case', '2016: prompt blocked'],
+		['20160 with the documented text', '20160: Prompt blocked'],
+		['2017 with a Prompt/Response mix-up elsewhere', 'error 2017 happened; Response was blocked'],
+		...NOT_GUARDRAILS_MESSAGES,
+	])('gives null for %s', (_label, text) => {
+		expect(summaryModule.guardrailsCode(text)).toBeNull();
+		expect(planned.isBlockedByGuardrails(text)).toBe(false);
+	});
+
+	it('a D1 or Vectorize error with 2016 and blocked is not a permanent error (the Workflow may retry it)', () => {
+		expect(isPermanentAiError('D1_ERROR: 2016 rows blocked by constraint')).toBe(false);
+		expect(isPermanentAiError('VECTOR_QUERY_ERROR (code = 2016): request blocked')).toBe(false);
+	});
+});

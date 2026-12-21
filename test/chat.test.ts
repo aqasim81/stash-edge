@@ -678,3 +678,174 @@ describe('answerChat: the question and the answer are user data and never logged
 		expect(text).not.toContain(secretAnswer);
 	});
 });
+
+describe('answerChat: a retrieval error that only looks like a Guardrails block (#38)', () => {
+	it('answers "Chat is not available right now." and logs chat_failed with stage retrieve for a Vectorize error with 2016 and blocked, no chat_blocked', async () => {
+		const spies = spyOnConsole();
+		const t = chatEnv({ queryError: new Error('VECTOR_QUERY_ERROR (code = 2016): request blocked') });
+
+		const reply = await answerChat(t.env, 'owner', [message('user', 'retrieval error with 2016')]);
+
+		expect(reply).toBe(TEXT.unavailable);
+		expect(answerCalls(t.run)).toHaveLength(0);
+		const lines = allLoggedLines(spies);
+		const failed = lines.filter((line) => line.event === 'chat_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].stage).toBe('retrieve');
+		expect(lines.some((line) => line.event === 'chat_blocked')).toBe(false);
+	});
+});
+
+describe('chatPrompt: the history holds no refused turn and up to 6 real messages (#38)', () => {
+	const sources = [source(1)];
+
+	/** The earlier messages of a prompt (between the system message and the question). */
+	function earlier(history: UIMessage[]): { role: string; content: string }[] {
+		return chatPrompt('Now?', sources, history).slice(1, -1);
+	}
+
+	/** The refusal texts: replies that never answered a question. */
+	const REFUSAL_TEXTS: string[] = [TEXT.tooLong, TEXT.tooMany, TEXT.blocked, TEXT.unavailable, TEXT.noQuestion];
+
+	/** Checks the rules every history must keep: no refusal, nothing over-long, no two assistant messages in a row. */
+	function expectClean(messages: { role: string; content: string }[]): void {
+		for (const m of messages) {
+			expect(REFUSAL_TEXTS).not.toContain(m.content);
+			expect(m.content.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
+			expect(m.content).not.toBe('');
+		}
+		for (let i = 1; i < messages.length; i++) {
+			expect(messages[i - 1].role === 'assistant' && messages[i].role === 'assistant', `two assistant messages at ${i}`).toBe(false);
+		}
+	}
+
+	it('leaves out an over-long question together with its refusal: u1, a1, uLong, aTooLong, u2, a2 → u1, a1, u2, a2', () => {
+		const history = [
+			message('user', 'u1'),
+			message('assistant', 'a1'),
+			message('user', 'x'.repeat(MAX_QUESTION_CHARS + 1)),
+			message('assistant', TEXT.tooLong),
+			message('user', 'u2'),
+			message('assistant', 'a2'),
+		];
+
+		const result = earlier(history);
+
+		expect(result).toEqual([
+			{ role: 'user', content: 'u1' },
+			{ role: 'assistant', content: 'a1' },
+			{ role: 'user', content: 'u2' },
+			{ role: 'assistant', content: 'a2' },
+		]);
+		expectClean(result);
+	});
+
+	it.each([
+		['a blocked turn', TEXT.blocked],
+		['a too-many turn', TEXT.tooMany],
+		['an unavailable turn', TEXT.unavailable],
+	])('leaves out %s with its question', (_label, refusal) => {
+		const history = [
+			message('user', 'u1'),
+			message('assistant', 'a1'),
+			message('user', 'refused-question-xyz'),
+			message('assistant', refusal),
+			message('user', 'u2'),
+			message('assistant', 'a2'),
+		];
+
+		const result = earlier(history);
+
+		expect(result).toEqual([
+			{ role: 'user', content: 'u1' },
+			{ role: 'assistant', content: 'a1' },
+			{ role: 'user', content: 'u2' },
+			{ role: 'assistant', content: 'a2' },
+		]);
+		expectClean(result);
+	});
+
+	it.each([
+		['"I found nothing in your stash about that."', TEXT.nothingFound],
+		['"I could not find an answer in your saved links."', TEXT.noAnswer],
+	])('keeps a %s turn (a real reply to a real question)', (_label, reply) => {
+		const history = [message('user', 'never saved topic'), message('assistant', reply)];
+
+		expect(earlier(history)).toEqual([
+			{ role: 'user', content: 'never saved topic' },
+			{ role: 'assistant', content: reply },
+		]);
+	});
+
+	it('4 real turns followed by a refused over-long turn → exactly the last 6 real messages', () => {
+		const history: UIMessage[] = [];
+		for (let i = 1; i <= 4; i++) history.push(message('user', `real-q${i}`), message('assistant', `real-a${i}`));
+		history.push(message('user', 'y'.repeat(MAX_QUESTION_CHARS + 1)), message('assistant', TEXT.tooLong));
+
+		const result = earlier(history);
+
+		expect(result).toHaveLength(HISTORY_MESSAGES);
+		expect(result.map((m) => m.content)).toEqual(['real-q2', 'real-a2', 'real-q3', 'real-a3', 'real-q4', 'real-a4']);
+		expectClean(result);
+	});
+
+	it('leaves out an assistant reply that is empty after the citations and Links used: are removed', () => {
+		const history = [
+			message('user', 'u1'),
+			message('assistant', '   '),
+			message('user', 'u2'),
+			message('assistant', '[1]\n\nLinks used:\n[1] Title — https://example.com'),
+			message('user', 'u3'),
+			message('assistant', 'a3'),
+		];
+
+		const result = earlier(history);
+
+		expect(result.filter((m) => m.role === 'assistant')).toEqual([{ role: 'assistant', content: 'a3' }]);
+		expect(result.at(-1)).toEqual({ role: 'assistant', content: 'a3' });
+		expect(result.map((m) => m.content)).toEqual(expect.arrayContaining(['u3', 'a3']));
+		expectClean(result);
+	});
+
+	it('keeps only the first of two assistant replies in a row in the stored history', () => {
+		const history = [message('user', 'u1'), message('assistant', 'first-reply'), message('assistant', 'second-reply')];
+
+		const result = earlier(history);
+
+		expect(result).toEqual([
+			{ role: 'user', content: 'u1' },
+			{ role: 'assistant', content: 'first-reply' },
+		]);
+	});
+
+	it('never gives a refusal text or a message longer than MAX_QUESTION_CHARS, in a long mixed history', () => {
+		const long = 'z'.repeat(MAX_QUESTION_CHARS + 1);
+		const history = [
+			message('user', 'q1'),
+			message('assistant', 'r1'),
+			message('user', long),
+			message('assistant', TEXT.tooLong),
+			message('user', 'q2'),
+			message('assistant', TEXT.blocked),
+			message('user', 'q3'),
+			message('assistant', TEXT.tooMany),
+			message('user', 'q4'),
+			message('assistant', TEXT.unavailable),
+			message('user', long),
+			message('assistant', TEXT.tooLong),
+			message('assistant', 'stray-assistant'),
+			message('user', 'q5'),
+			message('assistant', 'r5'),
+		];
+
+		const result = earlier(history);
+
+		expectClean(result);
+		expect(result.length).toBeLessThanOrEqual(HISTORY_MESSAGES);
+		expect(result.slice(-2)).toEqual([
+			{ role: 'user', content: 'q5' },
+			{ role: 'assistant', content: 'r5' },
+		]);
+		for (const left of ['q2', 'q3', 'q4']) expect(result.map((m) => m.content)).not.toContain(left);
+	});
+});

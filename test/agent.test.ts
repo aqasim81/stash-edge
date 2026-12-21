@@ -428,3 +428,168 @@ function requestWithBody(body: Record<string, unknown>): string {
 		init: { method: 'POST', body: JSON.stringify(body) },
 	});
 }
+
+/**
+ * The SDK's protected `_queuedMessageIds()` (ai-chat 0.13), as the test patches it on the instance. A narrow type,
+ * never `any`, so the cast names the method the agent relies on.
+ */
+type QueuedIds = { _queuedMessageIds(): Set<string> };
+
+/** Makes the running agent report `ids` as queued (until `restoreQueuedIds` or eviction). */
+async function patchQueuedIds(ids: string[]): Promise<void> {
+	await runInDurableObject(await ownerStub(), (instance: StashAgent) => {
+		(instance as unknown as QueuedIds)._queuedMessageIds = () => new Set(ids);
+	});
+}
+
+/** Removes the patch of `patchQueuedIds`, so the SDK's own method answers again. */
+async function restoreQueuedIds(): Promise<void> {
+	await runInDurableObject(await ownerStub(), (instance: StashAgent) => {
+		delete (instance as unknown as Partial<QueuedIds>)._queuedMessageIds;
+	});
+}
+
+describe('StashAgent chat: a question still waiting in the queue cannot be overwritten from another tab (#38)', () => {
+	it(
+		'refuses a chat request whose user message id is queued (_queuedMessageIds): chat_error refused, chat_frame_refused, nothing stored, no answer; a new id is still answered',
+		{ timeout: 30_000 },
+		async () => {
+			const spies = spyOnConsole();
+			const link = await insertDoneLink('Queued ids guide');
+			const fakes = await injectChatFakes('Queued answer text [1].', link.id);
+			const queuedId = `u-${uniqueId()}`;
+			await patchQueuedIds([queuedId]);
+			try {
+				const socket = await connect();
+				const before = await storedTexts();
+				const marker = `queued-${uniqueId()}`;
+
+				socket.ws.send(JSON.stringify(chatRequestFrame(`req-${uniqueId()}`, [userMessage(queuedId, `overwrite ${marker}`)])));
+
+				expect(await socket.next((f) => f.type === 'chat_error', 5000)).toEqual({ type: 'chat_error', error: 'refused' });
+				expect(allLoggedLines(spies).filter((line) => line.event === 'chat_frame_refused').length).toBeGreaterThan(0);
+				expect(consoleText(spies).join('\n')).not.toContain(marker);
+				const ids = await runInDurableObject(await ownerStub(), (instance: StashAgent) => instance.messages.map((m) => m.id));
+				expect(ids).not.toContain(queuedId);
+				expect(await storedTexts()).toEqual(before);
+				expect(fakes.run).not.toHaveBeenCalled();
+
+				// A question with a new id still gets an answer while the patch is in place.
+				const requestId = `req-${uniqueId()}`;
+				const question = `new question ${uniqueId()}`;
+				socket.ws.send(JSON.stringify(chatRequestFrame(requestId, [userMessage(`u-${uniqueId()}`, question)])));
+				await socket.next((f) => f.type === 'cf_agent_use_chat_response' && f.id === requestId && f.done === true, 15_000);
+				expect(streamedText(socket.frames, requestId)).toContain('Queued answer text [1].');
+				expect(await storedTexts()).toEqual(expect.arrayContaining([{ role: 'user', text: question }]));
+			} finally {
+				await restoreQueuedIds();
+			}
+		},
+	);
+});
+
+/**
+ * Like `injectChatFakes`, but the first answer call waits until the test calls `release()` (so a second question
+ * stays queued behind it); later answer calls answer at once.
+ */
+async function injectGatedFakes(answer: string, matchId: string) {
+	const { ai, run } = fakeAi({ run: { answer: null } });
+	let release: () => void = () => undefined;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let answers = 0;
+	run.mockImplementation(async (model: string) => {
+		if (model === EMBEDDING_MODEL) return { shape: [1, 768], data: [fakeVector(0.3)], pooling: 'cls' };
+		if (answers++ === 0) await gate;
+		return { choices: [{ message: { content: answer } }] };
+	});
+	const index = fakeIndex({ matches: [{ id: matchId, score: 0.9 }] });
+	const limiter = fakeLimiter(true);
+	await runInDurableObject(await ownerStub(), (instance: StashAgent) => {
+		const target = instance as unknown as { env: Env };
+		target.env = { ...target.env, AI: ai, AI_GATEWAY: 'stash', SEARCH_INDEX: index.index, CHAT_LIMITER: limiter.limiter } as unknown as Env;
+	});
+	return { run, release: () => release() };
+}
+
+/** Whether the running agent reports `id` as queued (the SDK's own `_queuedMessageIds`). */
+async function isQueued(id: string): Promise<boolean> {
+	return runInDurableObject(await ownerStub(), (instance: StashAgent) => (instance as unknown as QueuedIds)._queuedMessageIds().has(id));
+}
+
+describe('StashAgent chat: end to end, a queued question from one tab is refused in another (#38)', () => {
+	it(
+		'socket 1 asks A (answer held) then B (queued); socket 2 sends B’s id with other text → refused; after release both turns finish and B keeps its text',
+		{ timeout: 40_000 },
+		async () => {
+			spyOnConsole();
+			const link = await insertDoneLink('End to end queue guide');
+			const fakes = await injectGatedFakes('Held answer [1].', link.id);
+			const first = await connect();
+			const second = await connect();
+			const idA = `u-${uniqueId()}`;
+			const idB = `u-${uniqueId()}`;
+			const textA = `question A ${uniqueId()}`;
+			const textB = `question B ${uniqueId()}`;
+			const reqA = `req-${uniqueId()}`;
+			const reqB = `req-${uniqueId()}`;
+			try {
+				first.ws.send(JSON.stringify(chatRequestFrame(reqA, [userMessage(idA, textA)])));
+				await vi.waitFor(() => expect(fakes.run.mock.calls.some(([model]) => model !== EMBEDDING_MODEL)).toBe(true), { timeout: 10_000 });
+				first.ws.send(JSON.stringify(chatRequestFrame(reqB, [userMessage(idB, textB)])));
+				await vi.waitFor(async () => expect(await isQueued(idB)).toBe(true), { timeout: 10_000, interval: 50 });
+
+				const marker = `overwrite-${uniqueId()}`;
+				second.ws.send(JSON.stringify(chatRequestFrame(`req-${uniqueId()}`, [userMessage(idB, `other text ${marker}`)])));
+				expect(await second.next((f) => f.type === 'chat_error', 5000)).toEqual({ type: 'chat_error', error: 'refused' });
+			} finally {
+				fakes.release();
+			}
+
+			await first.next((f) => f.type === 'cf_agent_use_chat_response' && f.id === reqA && f.done === true, 15_000);
+			await first.next((f) => f.type === 'cf_agent_use_chat_response' && f.id === reqB && f.done === true, 15_000);
+			const stored = await runInDurableObject(await ownerStub(), (instance: StashAgent) =>
+				instance.messages.filter((m) => m.id === idA || m.id === idB).map((m) => ({ id: m.id, parts: m.parts })),
+			);
+			expect(stored).toEqual([
+				{ id: idA, parts: [{ type: 'text', text: textA }] },
+				{ id: idB, parts: [{ type: 'text', text: textB }] },
+			]);
+		},
+	);
+
+	it(
+		'two frames with the same new id sent back to back on two sockets: at most one is answered and stored',
+		{ timeout: 30_000 },
+		async () => {
+			spyOnConsole();
+			const link = await insertDoneLink('Same id guide');
+			await injectChatFakes('Same id answer [1].', link.id);
+			const first = await connect();
+			const second = await connect();
+			const id = `u-${uniqueId()}`;
+			const reqOne = `req-${uniqueId()}`;
+			const reqTwo = `req-${uniqueId()}`;
+
+			first.ws.send(JSON.stringify(chatRequestFrame(reqOne, [userMessage(id, `first text ${uniqueId()}`)])));
+			second.ws.send(JSON.stringify(chatRequestFrame(reqTwo, [userMessage(id, `second text ${uniqueId()}`)])));
+
+			await first.next(
+				(f) => (f.type === 'cf_agent_use_chat_response' && f.id === reqOne && f.done === true) || f.type === 'chat_error',
+				15_000,
+			);
+			await second.next(
+				(f) => (f.type === 'cf_agent_use_chat_response' && f.id === reqTwo && f.done === true) || f.type === 'chat_error',
+				15_000,
+			);
+			const answered = [
+				first.frames.some((f) => f.type === 'cf_agent_use_chat_response' && f.id === reqOne && f.done === true),
+				second.frames.some((f) => f.type === 'cf_agent_use_chat_response' && f.id === reqTwo && f.done === true),
+			].filter(Boolean);
+			expect(answered.length).toBeLessThanOrEqual(1);
+			const stored = await runInDurableObject(await ownerStub(), (instance: StashAgent) => instance.messages.filter((m) => m.id === id));
+			expect(stored.length).toBeLessThanOrEqual(1);
+		},
+	);
+});

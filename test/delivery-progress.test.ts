@@ -178,3 +178,31 @@ describe('PROGRESS.md: the demo step "Search in plain words" (#6)', () => {
 		expect(lines.length).toBeGreaterThan(0);
 	});
 });
+
+describe('PROGRESS.md: the preview live-feed limit and the P1 check of fu8 (#38)', () => {
+	it('the Decisions log has an item with #38 and preview', () => {
+		const decisions = items(section(progress, 'Decisions log')).filter((item) => item.includes('#38') && item.includes('preview'));
+		expect(decisions.length, 'no Decisions log item with #38 and preview').toBeGreaterThan(0);
+	});
+
+	it('the "10+14. StashAgent" subsection has a fu8 (#38) paragraph naming queued and preview', () => {
+		const agent = subsection(progress, '10+14. StashAgent');
+		expect(agent, 'no ### 10+14. StashAgent heading').not.toBe('');
+		const paragraphs = agent.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' '));
+		const fu8 = paragraphs.filter((p) => p.includes('fu8 (#38)') && p.includes('queued') && p.includes('preview'));
+		expect(fu8.length, 'no fu8 (#38) paragraph with queued and preview').toBeGreaterThan(0);
+	});
+
+	it('Commands for Ahmad has a fu8 (#38) row naming P1', () => {
+		const commands = section(progress, 'Commands for Ahmad');
+		expect(commands, 'no ## Commands for Ahmad heading').not.toBe('');
+		const lines = commands.split('\n').filter((l) => l.includes('fu8 (#38)') && l.includes('P1'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	it('Commands for Ahmad has a fu8 (#38) row naming preview', () => {
+		const commands = section(progress, 'Commands for Ahmad');
+		const lines = commands.split('\n').filter((l) => l.includes('fu8 (#38)') && l.includes('preview'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});
