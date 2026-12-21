@@ -358,6 +358,11 @@ the pull request. A decision marked OPEN stopped the run.
 15. **(ship) From the review's recommendations: `embedding_dimensions` is a `NonRetryableError`** (a retry gives the
     same length) **and the search input has `aria-label="Search"`.** Not taken: a timeout on the search request
     (Follow-ups). Alternative: leave both as built.
+16. **(ship) No per-IP rate limit on `GET /api/search` in this change.** The security-guidance hook flagged it at
+    commit (sibling of `SAVE_LIMITER`). PRD 8 defines `SAVE_LIMITER` for saves only, PRD 10 gives search no 429, and
+    PRD 6.10 load-tests the search path at scale; a 429 on search changes that contract. Cost stays capped by the
+    AI Gateway rate limit (PRD's spend cap) and by KV for repeated queries. Alternative: `SAVE_LIMITER` keyed
+    `search:<ip>` on a cache miss (Follow-ups).
 
 ## Follow-ups
 
