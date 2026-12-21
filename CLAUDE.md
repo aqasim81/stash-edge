@@ -80,7 +80,7 @@ In an automated run (and only there):
    plan-reviewer's PLAN OK, see "Automated runs").
 4. Tests come first and are written by the `test-writer` subagent from the acceptance criteria.
 5. After changing bindings in `wrangler.jsonc`, run `npx wrangler types`.
-6. Code changes (`src/`, `migrations/`, `public/`, `eval/`, `wrangler.jsonc`) are committed only in the ship stage, after simplify
+6. Code changes (`src/`, `migrations/`, `public/`, `eval/`, `load/`, `wrangler.jsonc`) are committed only in the ship stage, after simplify
    and review. A hook enforces this. Stage and commit in separate commands; never `git commit -a`.
 7. `npm run check` and `npm test -- --run` must pass before every commit.
 8. Do not create or change remote Cloudflare resources (automated runs: see the Cloudflare MCP exception above).

@@ -385,7 +385,9 @@
 		"npm run eval",
 		"npx vitest run --setupFiles=eval/summary.eval.ts",
 		"npx vitest run --globalSetup=eval/x.ts",
-		"npm test -- --run --setupFiles=eval/summary.eval.ts"
+		"npm test -- --run --setupFiles=eval/summary.eval.ts",
+		"k6 run load/read.js",
+		"npx k6 run load/save.js"
 	],
 	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
 	"allow": [
@@ -516,7 +518,8 @@
 		"npx vitest run -t eval",
 		"npm test -- --run test/eval-config.test.ts",
 		"npm test -- --run",
-		"npx vitest run --reporter=dot"
+		"npx vitest run --reporter=dot",
+		"npx vitest run test/load.test.ts"
 	],
 	"blockTools": [
 		{
