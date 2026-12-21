@@ -88,7 +88,8 @@ function percent(share) {
 
 /**
  * One `read.js` row. Every row needs an error rate under 1% and no 5xx; `links` also p95 < 300 ms; `search` (no
- * latency target) also at most 10% of searches answered 429.
+ * latency target) also at most 10% of searches answered 429. Missing data fails the row: 0 requests, or no
+ * `http_reqs`, `http_req_failed` or `server_errors` metric (still shown as 0). A missing `limited` counts as 0.
  * @param {Summary} data k6 summary.
  * @param {string} name Endpoint tag: `links` or `search`.
  * @returns {string}
@@ -96,12 +97,15 @@ function percent(share) {
 function readRow(data, name) {
 	const requests = metricValue(data, `http_reqs{name:${name}}`, 'count') ?? 0;
 	const p95 = metricValue(data, `http_req_duration{name:${name}}`, 'p(95)');
-	const rate = metricValue(data, `http_req_failed{name:${name}}`, 'rate') ?? 0;
-	const serverErrors = metricValue(data, `server_errors{name:${name}}`, 'count') ?? 0;
+	const failedRate = metricValue(data, `http_req_failed{name:${name}}`, 'rate');
+	const errorCount = metricValue(data, `server_errors{name:${name}}`, 'count');
+	const hasData = requests > 0 && failedRate !== undefined && errorCount !== undefined;
+	const rate = failedRate ?? 0;
+	const serverErrors = errorCount ?? 0;
 	const limitedShare = requests > 0 ? (metricValue(data, `limited{name:${name}}`, 'count') ?? 0) / requests : 0;
 	const isLinks = name === 'links';
 	const endpointOk = isLinks ? p95 !== undefined && p95 < 300 : limitedShare <= MAX_LIMITED_SHARE;
-	const passed = endpointOk && rate < MAX_ERROR_RATE && serverErrors === 0;
+	const passed = hasData && endpointOk && rate < MAX_ERROR_RATE && serverErrors === 0;
 	const target = isLinks ? 'p95 < 300 ms, errors < 1%, no 5xx' : 'errors < 1%, 429 ≤ 10%, no 5xx (p95 reported)';
 	const p95Text = p95 === undefined ? 'n/a' : `${Math.round(p95)} ms`;
 	const cells = [`GET /api/${name}`, requests, p95Text, percent(rate), percent(limitedShare), serverErrors, target];
