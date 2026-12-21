@@ -443,7 +443,9 @@ the pull request. A decision marked OPEN stopped the run.
     ai-chat 0.13 also handles `clear` and `messages` frames from any tab and stores assistant messages a client
     sends, so an unauthenticated socket could wipe the history or plant fake answers that the model reads as earlier
     turns. The constructor's wrapper now refuses every other frame with `chat_error` `refused` and logs
-    `chat_frame_refused` (tests added). Alternative: accept it as a risk until Access (milestone 12).
+    `chat_frame_refused` (tests added). After the security hook on the first commit, the request must also carry
+    `trigger: 'submit-message'` and a message id that is not already stored, so a tab cannot overwrite an already
+    stored turn (second commit, tests added; a question still waiting in the SDK's queue is a follow-up). Alternative: accept it as a risk until Access (milestone 12).
 20. **Ship review: the bundle-size check is a manual slice (11).** The runner guard blocks `wrangler deploy --dry-run`,
     so the size of `agents`, `@cloudflare/ai-chat`, `ai`, the MCP client and `zod` was not measured. A deploy that
     fails on size leaves the old version running. Alternative: none inside the runner.
@@ -455,9 +457,10 @@ For the pull request's `## Follow-ups`:
 - Tighten the Guardrails match in `src/summary.ts` from `\b(2016|2017)\b … blocked` to the documented
   `(2016|2017): (Prompt|Response) blocked` (code review suggestion; the current match also runs on Vectorize and D1
   errors in chat retrieval).
-- Chat request checks in `src/agent.ts` (`isQuestionFrame`): refuse a question whose message id is already stored (or
-  give it a new id on the server), so a tab cannot overwrite an earlier turn; allow only `trigger: 'submit-message'`
-  (code review; Access closes both too).
+- `isQuestionFrame` checks ids only against stored messages; a question still waiting in ai-chat's queue (its id is
+  sent to newly connected tabs) can be reused by another tab and overwrite it when its turn starts. Fix: add the
+  SDK's protected `_queuedMessageIds()` to the set, or mark connections read-only (`shouldConnectionBeReadonly`)
+  after checking what that blocks. Access (milestone 12) also closes it (code review).
 - If slice 9 shows many blocked summaries or titles: FLAG instead of BLOCK for P1 on `stash`, or a chat-only gateway
   (PRD 6.7b change, Ahmad's call).
 - Owner name from Cloudflare Access (milestone 12) instead of the constant `owner`.
@@ -471,7 +474,8 @@ Filled in by the plan-reviewer and by Ahmad.
 First pass: NOT READY. Must fix: (1) the SDK accepted `clear`, `messages` and client-sent assistant messages from any
 socket: now only a chat request with one user text message passes (Auto-decision 19, tests by the test-writer);
 (2) bundle size unchecked: manual slice 11 (Auto-decision 20). Second pass: READY TO COMMIT; message-id and
-`trigger` checks went to Follow-ups.
+`trigger` checks were added in a second commit (the security-guidance hook flagged the same), then reviewed again.
+The open `/api/live` (no auth until Access) stays an accepted risk (Risks).
 
 ### Plan review (plan-reviewer, 2026-12-21)
 

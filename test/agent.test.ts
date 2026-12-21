@@ -353,6 +353,20 @@ describe('StashAgent chat: "Ask your stash" over the live socket (#8)', () => {
 			(marker: string) => JSON.stringify(chatRequestFrame(`req-${uniqueId()}`, [assistantMessage(`a-${uniqueId()}`, marker)])),
 		],
 		['non-JSON text', (marker: string) => `not json ${marker}`],
+		[
+			"a chat request with trigger 'regenerate-message' and one new user message",
+			(marker: string) =>
+				requestWithBody({ messages: [userMessage(`u-${uniqueId()}`, `question ${marker}`)], trigger: 'regenerate-message' }),
+		],
+		[
+			'a chat request whose body has no trigger',
+			(marker: string) => requestWithBody({ messages: [userMessage(`u-${uniqueId()}`, `question ${marker}`)] }),
+		],
+		[
+			'a chat request whose single user message has no id',
+			(marker: string) =>
+				requestWithBody({ messages: [{ role: 'user', parts: [{ type: 'text', text: `question ${marker}` }] }], trigger: 'submit-message' }),
+		],
 	])(
 		'refuses %s with { type: chat_error, error: refused }, logs chat_frame_refused without its text and leaves the stored messages unchanged',
 		{ timeout: 20_000 },
@@ -374,4 +388,43 @@ describe('StashAgent chat: "Ask your stash" over the live socket (#8)', () => {
 			expect(after.some((m) => m.text.includes(marker))).toBe(false);
 		},
 	);
+
+	it(
+		'refuses a chat request whose user message reuses an id already stored: the stored message keeps its text and nothing new is stored',
+		{ timeout: 20_000 },
+		async () => {
+			const spies = spyOnConsole();
+			const storedId = `u-${uniqueId()}`;
+			const oldText = `old question ${uniqueId()}`;
+			await runInDurableObject(await ownerStub(), (instance: StashAgent) =>
+				instance.persistMessages([...instance.messages, userMessage(storedId, oldText)]),
+			);
+			const socket = await connect();
+			const before = await storedTexts();
+			expect(before).toEqual(expect.arrayContaining([{ role: 'user', text: oldText }]));
+			const marker = `reused-${uniqueId()}`;
+
+			socket.ws.send(JSON.stringify(chatRequestFrame(`req-${uniqueId()}`, [userMessage(storedId, `new question ${marker}`)])));
+
+			expect(await socket.next((f) => f.type === 'chat_error', 5000)).toEqual({ type: 'chat_error', error: 'refused' });
+			expect(allLoggedLines(spies).filter((line) => line.event === 'chat_frame_refused').length).toBeGreaterThan(0);
+			expect(consoleText(spies).join('\n')).not.toContain(marker);
+			const after = await storedTexts();
+			expect(after).toEqual(before);
+			expect(after.some((m) => m.text.includes(marker))).toBe(false);
+			const kept = await runInDurableObject(await ownerStub(), (instance: StashAgent) =>
+				instance.messages.filter((m) => m.id === storedId).map((m) => m.parts),
+			);
+			expect(kept).toEqual([[{ type: 'text', text: oldText }]]);
+		},
+	);
 });
+
+/** A chat request frame like `chatRequestFrame` builds, but with the given body (to vary `trigger` and the messages). */
+function requestWithBody(body: Record<string, unknown>): string {
+	return JSON.stringify({
+		type: 'cf_agent_use_chat_request',
+		id: `req-${uniqueId()}`,
+		init: { method: 'POST', body: JSON.stringify(body) },
+	});
+}

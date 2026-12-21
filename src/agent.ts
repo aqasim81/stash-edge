@@ -38,14 +38,16 @@ export class StashAgent extends AIChatAgent {
 	 * Wraps the SDK's message handler (installed by the base constructor, which handles chat frames before any
 	 * override) so a frame longer than `MAX_FRAME_CHARS`, or any frame other than a chat request with one user question,
 	 * is refused before the SDK saves it. The SDK also accepts `clear` and `messages` frames and stored assistant
-	 * messages from any tab; `/api/live` has no auth until Access, so those must not reach it.
+	 * messages from any tab; `/api/live` has no auth until Access, so those must not reach it. A question whose id is
+	 * already stored is refused too, so a tab cannot overwrite an already stored turn.
 	 */
 	constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
 		super(ctx, env);
 		const handle = this.onMessage.bind(this);
 		this.onMessage = (connection: Connection, message: WSMessage) => {
 			if (tooLarge(message)) return refuseFrame(connection, message);
-			if (!isQuestionFrame(message)) return refuseOther(connection);
+			const storedIds = new Set(this.messages.map((m) => m.id));
+			if (!isQuestionFrame(message, storedIds)) return refuseOther(connection);
 			return handle(connection, message);
 		};
 	}
@@ -107,22 +109,25 @@ function parseJson(text: unknown): unknown {
 	}
 }
 
-/** Whether a UI message is a user message made only of text parts. */
-function isUserText(message: unknown): boolean {
-	const m = message as { role?: unknown; parts?: unknown } | null;
-	if (m?.role !== 'user' || !Array.isArray(m.parts)) return false;
+/** Whether a UI message is a new user message (a string id not in `storedIds`) made only of text parts. */
+function isNewUserText(message: unknown, storedIds: Set<string>): boolean {
+	const m = message as { id?: unknown; role?: unknown; parts?: unknown } | null;
+	if (typeof m?.id !== 'string' || storedIds.has(m.id)) return false;
+	if (m.role !== 'user' || !Array.isArray(m.parts)) return false;
 	return m.parts.every((part: { type?: unknown; text?: unknown } | null) => part?.type === 'text' && typeof part.text === 'string');
 }
 
 /**
  * Whether a socket frame is what the page sends: a `cf_agent_use_chat_request` whose body holds exactly one user
- * text message (the page sends only the new question; the agent keeps the conversation).
+ * text message with a new id, sent with `trigger: 'submit-message'` (the page sends only the new question; the agent
+ * keeps the conversation).
  */
-function isQuestionFrame(message: WSMessage): boolean {
+function isQuestionFrame(message: WSMessage, storedIds: Set<string>): boolean {
 	const frame = parseJson(message) as { type?: unknown; init?: { body?: unknown } } | null;
 	if (frame?.type !== 'cf_agent_use_chat_request') return false;
-	const body = parseJson(frame.init?.body) as { messages?: unknown } | null;
-	return Array.isArray(body?.messages) && body.messages.length === 1 && isUserText(body.messages[0]);
+	const body = parseJson(frame.init?.body) as { messages?: unknown; trigger?: unknown } | null;
+	if (body?.trigger !== 'submit-message' || !Array.isArray(body.messages)) return false;
+	return body.messages.length === 1 && isNewUserText(body.messages[0], storedIds);
 }
 
 /** Answers any other frame with `{ type: 'chat_error', error: 'refused' }` and logs `chat_frame_refused` (no text). */
