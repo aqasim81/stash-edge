@@ -624,13 +624,12 @@ export function makeMcpTestEnv(overrides: Record<string, unknown> = {}): McpTest
 	const base = makeTestEnv();
 	const loginLimiter = fakeLimiter(true);
 	const oauthLimiter = fakeLimiter(true);
-	// Cast: OAUTH_LIMITER is added to `Env` by `wrangler types` once the binding exists (#41).
-	const testEnv = {
+	const testEnv: Env = {
 		...base.env,
 		LOGIN_LIMITER: loginLimiter.limiter,
 		OAUTH_LIMITER: oauthLimiter.limiter,
 		...overrides,
-	} as unknown as Env;
+	};
 	return { ...base, env: testEnv, loginLimiter, oauthLimiter };
 }
 

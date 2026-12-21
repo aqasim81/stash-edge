@@ -1,7 +1,14 @@
-import { AuthorizationError, type AuthRequest, type ConsentDescription, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
-import { OWNER } from './agent';
+import {
+	AuthorizationError,
+	type ApprovedConsent,
+	type AuthRequest,
+	type ConsentDescription,
+	type OAuthHelpers,
+} from '@cloudflare/workers-oauth-provider';
 import { json, notFound } from './http';
 import { log } from './log';
+import { OWNER } from './owner';
+import { isTrustedDevice, trustDevice } from './trusted-device';
 
 /**
  * The env the sign-in page sees: the Worker's bindings, the OAuth helpers `OAuthProvider` adds, and the owner password
@@ -50,17 +57,18 @@ async function showSignIn(request: Request, env: AuthEnv): Promise<Response> {
 }
 
 /**
- * `POST /authorize`: 503 without an owner password; 429 when `LOGIN_LIMITER` refuses the IP or the owner; "Deny" sends the client
- * `access_denied`; a wrong password shows the form again (401) without using up the consent handle; the right one
- * approves the consent (handle and cookie must match, else 400 `bad_consent`) and redirects with a code. The
- * password is never logged.
+ * `POST /authorize`: 503 without an owner password; 429 when `LOGIN_LIMITER` refuses (`loginAllowed`); "Deny" sends
+ * the client `access_denied`. "Allow" first approves the consent (handle and cookie must match, else 400
+ * `bad_consent`, and the password is not compared); then a wrong password shows the form again (401) with a new
+ * consent, and the right one redirects with a code. The password is never logged.
  */
 async function signIn(request: Request, env: AuthEnv): Promise<Response> {
-	if (!env.MCP_OWNER_PASSWORD) {
+	const password = env.MCP_OWNER_PASSWORD;
+	if (!password) {
 		log('error', 'login_not_configured');
 		return json({ error: 'login_not_configured' }, 503);
 	}
-	if (!(await loginAllowed(request, env))) {
+	if (!(await loginAllowed(request, env, password))) {
 		log('warn', 'login_rate_limited');
 		return page(messagePage('Too many tries. Wait a minute.'), 429);
 	}
@@ -69,34 +77,48 @@ async function signIn(request: Request, env: AuthEnv): Promise<Response> {
 	const handle = field(form, 'handle');
 	if (field(form, 'action') === 'deny') return deny(request, env, handle);
 
-	if (!(await passwordMatches(field(form, 'password'), env.MCP_OWNER_PASSWORD))) {
-		log('warn', 'login_failed');
-		const parsed = await parseRequest(request, env);
-		if (parsed instanceof Response) return parsed;
-		const description = await env.OAUTH_PROVIDER.describeConsent(parsed);
-		return page(signInPage(description, handle, 'Wrong password.'), 401);
-	}
-	return allow(request, env, handle);
+	const consent = await env.OAUTH_PROVIDER.approveConsent(request, handle).catch(badConsent);
+	if (consent instanceof Response) return consent;
+	if (!(await passwordMatches(field(form, 'password'), password))) return retry(env, consent);
+	return allow(env, consent, password);
 }
 
 /**
- * True when `LOGIN_LIMITER` allows a try from this IP and for the one owner (`login:owner`, shared by all IPs). The
- * limiter counts per Cloudflare location, so the shared key caps tries per location, not worldwide.
+ * True when `LOGIN_LIMITER` allows a try from this IP and, unless the browser is a trusted device, for the one owner
+ * (`login:owner`, shared by all IPs). The limiter counts per Cloudflare location, so the shared key caps tries per
+ * location, not worldwide; a trusted device is not locked out by strangers who use it up.
  */
-async function loginAllowed(request: Request, env: AuthEnv): Promise<boolean> {
+async function loginAllowed(request: Request, env: AuthEnv, password: string): Promise<boolean> {
 	const ip = await env.LOGIN_LIMITER.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
 	if (!ip.success) return false;
+	if (await isTrustedDevice(request, env.OAUTH_KV, password)) return true;
 	const owner = await env.LOGIN_LIMITER.limit({ key: `login:${OWNER}` });
 	return owner.success;
 }
 
 /**
- * "Allow" with the right password: approves the consent (a bad handle or cookie is a 400) and redirects to the client
- * with a code for the owner, with only the granted scopes.
+ * A wrong password after an approved consent: starts a new consent for the same request and shows the form again
+ * (401) with its handle, clearing the used consent cookie and setting the new one. When the new consent cannot be
+ * stored, a 401 page asks the owner to start the sign-in again.
  */
-async function allow(request: Request, env: AuthEnv, handle: string): Promise<Response> {
-	const consent = await env.OAUTH_PROVIDER.approveConsent(request, handle).catch(badConsent);
-	if (consent instanceof Response) return consent;
+async function retry(env: AuthEnv, consent: ApprovedConsent): Promise<Response> {
+	log('warn', 'login_failed');
+	const started = await env.OAUTH_PROVIDER.beginConsent(consent.request).catch((e: Error) => {
+		log('error', 'consent_restart_failed', { error: e.message });
+		return null;
+	});
+	if (!started) return page(messagePage('Wrong password. Start the sign-in again.'), 401, consent.headers);
+	const { handle, headers } = started;
+	const description = await env.OAUTH_PROVIDER.describeConsent(consent.request);
+	for (const cookie of consent.headers.getSetCookie()) headers.append('set-cookie', cookie);
+	return page(signInPage(description, handle, 'Wrong password.'), 401, headers);
+}
+
+/**
+ * "Allow" with an approved consent and the right password: redirects to the client with a code for the owner, with
+ * only the granted scopes, and trusts this browser (`__Host-stash-device`; without it when the KV write fails).
+ */
+async function allow(env: AuthEnv, consent: ApprovedConsent, password: string): Promise<Response> {
 	const { request: approved, headers } = consent;
 	const scope = grantedScopes(approved.scope);
 	const client = await env.OAUTH_PROVIDER.lookupClient(approved.clientId);
@@ -108,6 +130,11 @@ async function allow(request: Request, env: AuthEnv, handle: string): Promise<Re
 		props: { owner: OWNER },
 	});
 	log('info', 'login_ok');
+	try {
+		headers.append('set-cookie', await trustDevice(env.OAUTH_KV, password));
+	} catch (e) {
+		log('warn', 'device_trust_failed', { error: (e as Error).message });
+	}
 	headers.set('location', redirectTo);
 	return new Response(null, { status: 302, headers });
 }

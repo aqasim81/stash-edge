@@ -93,7 +93,7 @@ function limiterRefusing(...keys: string[]): ReturnType<typeof fakeLimiter> {
  * `OAUTH_KV` around the real local namespace: `put` of a `device:` key rejects when `failDevicePut` is set; `get` is a
  * spy (to check which keys are read). Everything else goes to the real namespace.
  */
-function wrappedOauthKv(opts: { failDevicePut?: boolean } = {}): {
+function wrappedOauthKv(opts: { failDevicePut?: boolean; failTransactionPut?: boolean } = {}): {
 	kv: KVNamespace;
 	get: ReturnType<typeof vi.fn>;
 	put: ReturnType<typeof vi.fn>;
@@ -102,6 +102,7 @@ function wrappedOauthKv(opts: { failDevicePut?: boolean } = {}): {
 	const get = vi.fn((...args: Parameters<KVNamespace['get']>) => (real.get as (...a: unknown[]) => Promise<unknown>)(...args));
 	const put = vi.fn((key: string, value: string, options?: KVNamespacePutOptions) => {
 		if (opts.failDevicePut && key.startsWith('device:')) return Promise.reject(new Error('KV put failed in test'));
+		if (opts.failTransactionPut && key.startsWith('transaction:')) return Promise.reject(new Error('KV put limit exceeded in test'));
 		return real.put(key, value, options);
 	});
 	const kv = {
@@ -188,6 +189,36 @@ describe('POST /authorize: the consent is checked before the password (#41)', ()
 		expect(fresh?.startsWith(CONSENT_COOKIE_PREFIX)).toBe(true);
 		expect(allLoggedLines(spies).some((line) => line.event === 'login_failed')).toBe(true);
 		expect(deviceSetCookie(res)).toBeNull();
+	});
+
+	it('a wrong password when the new consent cannot be stored answers 401 "start again", clears the old cookie and logs consent_restart_failed', async () => {
+		const spies = spyOnConsole();
+		const t = makeMcpTestEnv();
+		const page = await openSignInPage(t.env);
+		const oldName = cookieName(page.cookie ?? '');
+		const { kv } = wrappedOauthKv({ failTransactionPut: true });
+		// OAuthProvider caches its helpers (bound to the KV of that call) on the env as OAUTH_PROVIDER; drop them so this
+		// request builds new ones over the failing KV.
+		const { OAUTH_PROVIDER: _cached, ...rest } = t.env as Env & { OAUTH_PROVIDER?: unknown };
+		const failing = { ...rest, OAUTH_KV: kv };
+
+		const res = await submitConsent(failing, { query: page.query, password: WRONG_PASSWORD, handle: page.handle, cookie: page.cookie });
+
+		expect(res.status).toBe(401);
+		expect(res.headers.get('content-type')).toContain('text/html');
+		const html = await res.text();
+		expect(html).toContain('Wrong password. Start the sign-in again.');
+		expect(hiddenField(html, CONSENT_HANDLE_FIELD)).toBeNull();
+		const setCookies = res.headers.getSetCookie();
+		const cleared = setCookies.filter((c) => c.startsWith(`${oldName}=`) && isClearingCookie(c));
+		expect(cleared, `old consent cookie not cleared: ${setCookies.join(' | ')}`).toHaveLength(1);
+		expect(consentCookie(res)).toBeNull();
+		expect(deviceSetCookie(res)).toBeNull();
+		const events = allLoggedLines(spies).map((line) => line.event);
+		expect(events).toContain('login_failed');
+		expect(events).toContain('consent_restart_failed');
+		expect(consoleText(spies).join('\n')).not.toContain(WRONG_PASSWORD);
+		expect(consoleText(spies).join('\n')).not.toContain(MCP_TEST_PASSWORD);
 	});
 
 	it('after a wrong password, the right one with the new handle and cookie answers 302 with a code; the old handle answers 400', async () => {

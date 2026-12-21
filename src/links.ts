@@ -18,7 +18,8 @@ export type Link = {
 
 /**
  * Saves a normalised URL, shared by `POST /api/links` and the MCP tool `save_link`: inserts and queues a new link
- * (`created: true`), or returns the existing one (`created: false`); an existing `failed` one is queued again first.
+ * (`created: true`), or returns the existing one (`created: false`); an existing `failed` or stuck `queued` one is
+ * queued again first.
  */
 export async function saveLink(env: Env, ctx: ExecutionContext, url: string): Promise<{ link: Link | null; created: boolean }> {
 	const id = crypto.randomUUID();
@@ -28,30 +29,44 @@ export async function saveLink(env: Env, ctx: ExecutionContext, url: string): Pr
 		.bind(id, url, new Date().toISOString())
 		.run();
 
-	// A new row, or a `failed` one saved again, is queued; any other existing row is returned as it is.
+	// A new row, or a `failed` or stuck `queued` one saved again, is queued; any other existing row is returned as it is.
 	if (meta.changes) await queueLink(env, ctx, id, url);
-	else await requeueFailedLink(env, ctx, url);
+	else await requeueStaleLink(env, ctx, url);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
 	return { link, created: meta.changes > 0 };
 }
 
 /**
- * Queues a `failed` link again under a new id (a Workflow instance id stays taken after the instance ends), with its
- * old results cleared and a new `created_at`. The old id's vector is removed inside `ctx.waitUntil()`, so the answer
- * is not slowed. A link in any other status is not touched.
+ * A `queued` row older than this is stuck: a message is delivered at most 4 times within about 4 minutes, and a
+ * started Workflow moves the row to `processing` first.
  */
-async function requeueFailedLink(env: Env, ctx: ExecutionContext, url: string): Promise<void> {
-	const old = await env.DB.prepare("SELECT id FROM links WHERE url = ? AND status = 'failed'").bind(url).first<{ id: string }>();
+export const STALE_QUEUED_MS = 10 * 60 * 1000;
+
+/** The rows `requeueStaleLink` queues again: `failed`, or `queued` since before the cutoff (ISO text sorts as time). */
+const STALE = "(status = 'failed' OR (status = 'queued' AND created_at < ?))";
+
+/**
+ * Queues a `failed` link, or one stuck in `queued` for over `STALE_QUEUED_MS`, again under a new id (a Workflow
+ * instance id stays taken after the instance ends), with its old results cleared and a new `created_at`. The old id's
+ * vector is removed inside `ctx.waitUntil()`, so the answer is not slowed. A link in any other state is not touched.
+ */
+async function requeueStaleLink(env: Env, ctx: ExecutionContext, url: string): Promise<void> {
+	const now = Date.now();
+	const cutoff = new Date(now - STALE_QUEUED_MS).toISOString();
+	const old = await env.DB.prepare(`SELECT id, status FROM links WHERE url = ? AND ${STALE}`)
+		.bind(url, cutoff)
+		.first<{ id: string; status: Link['status'] }>();
+	if (!old) return;
 	const id = crypto.randomUUID();
 	const { meta } = await env.DB.prepare(
-		"UPDATE links SET id = ?, status = 'queued', error = NULL, title = NULL, summary = NULL, screenshot_key = NULL, created_at = ? WHERE url = ? AND status = 'failed'",
+		`UPDATE links SET id = ?, status = 'queued', error = NULL, title = NULL, summary = NULL, screenshot_key = NULL, created_at = ? WHERE url = ? AND ${STALE}`,
 	)
-		.bind(id, new Date().toISOString(), url)
+		.bind(id, new Date(now).toISOString(), url, cutoff)
 		.run();
 	if (!meta.changes) return;
-	if (old) ctx.waitUntil(removeOldVector(env.SEARCH_INDEX, old.id));
-	log('info', 'link_requeued', { linkId: id });
+	ctx.waitUntil(removeOldVector(env.SEARCH_INDEX, old.id));
+	log('info', 'link_requeued', { linkId: id, oldStatus: old.status });
 	await queueLink(env, ctx, id, url);
 }
 

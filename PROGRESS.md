@@ -136,6 +136,14 @@ Done, each with offline tests (`test/mcp.test.ts`, `test/mcp-auth.test.ts`, `tes
   the secret it answers 503 `login_not_configured`.
 - Open: Ahmad's steps (the secret, then connecting Claude Code and Claude.ai; Commands for Ahmad, 14b).
 
+fu9 (#41): `GET /authorize` and `POST /oauth/register` are limited to 10 a minute per IP (`OAUTH_LIMITER`; 1011,
+staging and previews 1012); only loopback and `*.workers.dev` hosts get an OAuth provider (others 404; milestone 12
+adds its domain to `isKnownHost`). The sign-in form approves the consent before it compares the password; a wrong
+password shows the form with a new consent. A successful sign-in trusts the browser for 90 days (`__Host-stash-device`,
+`src/trusted-device.ts`), which then skips the shared `login:owner` bucket but not the per-IP one. `get_link` returns a
+short reason code as `error`; a link stuck in `queued` for over 10 minutes is queued again when saved again; `OWNER`
+lives in `src/owner.ts`. A token issued without `resource` is pinned by a test to its own origin (library behaviour).
+
 ### 10+14. StashAgent: built (#8)
 
 Done, each with offline tests (`test/agent.test.ts`, `test/live.test.ts`, `test/chat.test.ts`,
@@ -520,6 +528,19 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - `LOGIN_LIMITER`, 5 password tries a minute per IP on `POST /authorize` (#9): slows guessing. Alternative: none.
 - The OAuth resource is the request's origin + `/mcp` (#9): production, staging and each preview have their own exact
   resource URL. Alternative: a var per environment (previews would not work).
+- `OAUTH_LIMITER`, 10 a minute per IP on `GET /authorize` and `POST /oauth/register` (fu9, #41): each writes to
+  `OAUTH_KV` (a consent or a client), so this caps the KV writes one IP can cause. Alternatives: reuse `LOGIN_LIMITER`
+  (page loads would use up password tries); a WAF rule (not on `workers.dev`).
+- A trusted-device cookie (`__Host-stash-device`, a device list in `OAUTH_KV` keyed by the SHA-256 of id and password)
+  skips the shared `login:owner` bucket (fu9, #41): strangers who use it up lock out only browsers that never signed
+  in. Alternative: Turnstile on the sign-in page (test keys until milestone 12).
+- Consent is approved before the password; a wrong password starts a new consent (fu9, #41): the library's full handle
+  and cookie check runs first. Alternative: only check that the consent cookie is present before the password.
+- `get_link` returns `error` as a short reason code (fu9, #41): the raw text stays in D1 and on the page. Alternative: a
+  new `reason` field and no `error`.
+- A `queued` link older than 10 minutes is queued again on save (fu9, #41). Alternative: a cron that re-queues stuck rows.
+- Only loopback hosts and `*.workers.dev` get an OAuth provider (fu9, #41): other hosts answer 404. Alternative: a var
+  with the exact hosts per environment (previews have one host each).
 
 - CI/CD on GitHub Actions, not Workers Builds (2026-12-18): one place runs the checks on every pull request, gates the
   merge (required check `check`) and deploys `main` after the checks; the unattended runner waits for the same check.

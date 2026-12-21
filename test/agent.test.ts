@@ -4,10 +4,11 @@ import { createExecutionContext, evictDurableObject, runInDurableObject } from '
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chatRequestFrame, chatTexts } from '../public/chat-view.js';
-import { OWNER, ownerAgent, StashAgent } from '../src/agent';
+import { ownerAgent, StashAgent } from '../src/agent';
 import agentSource from '../src/agent.ts?raw';
 import indexSource from '../src/index.ts?raw';
 import liveSource from '../src/live.ts?raw';
+import { OWNER } from '../src/owner';
 import { EMBEDDING_MODEL } from '../src/search-index';
 import {
 	allLoggedLines,

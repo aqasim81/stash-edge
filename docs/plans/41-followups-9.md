@@ -220,15 +220,15 @@ unique `cf-connecting-ip`.
 
 ## Slices
 
-- [ ] 1. `src/owner.ts` and the imports (criterion 8); `test/mcp-source.test.ts` green.
-- [ ] 2. `errorCode` and `get_link` (criterion 5); `test/mcp.test.ts` green.
-- [ ] 3. `requeueStaleLink` (criterion 4); `test/links.test.ts` and `test/mcp.test.ts` green.
-- [ ] 4. `OAUTH_LIMITER` in `wrangler.jsonc` (four places), `npx wrangler types`; `handleOAuth` with `isKnownHost` and the
+- [x] 1. `src/owner.ts` and the imports (criterion 8); `test/mcp-source.test.ts` green.
+- [x] 2. `errorCode` and `get_link` (criterion 5); `test/mcp.test.ts` green.
+- [x] 3. `requeueStaleLink` (criterion 4); `test/links.test.ts` and `test/mcp.test.ts` green.
+- [x] 4. `OAUTH_LIMITER` in `wrangler.jsonc` (four places), `npx wrangler types`; `handleOAuth` with `isKnownHost` and the
       limiter, used by `src/index.ts`; test origins moved to `workers.dev` hosts (criteria 1, 6); the token-audience
       case (criterion 3); `test/mcp-auth.test.ts` and `test/delivery-config.test.ts` green.
-- [ ] 5. Consent before password (criterion 7); `test/authorize.test.ts` green.
-- [ ] 6. `src/trusted-device.ts` and `loginAllowed` / `allow` (criterion 2); `test/authorize.test.ts` green.
-- [ ] 7. PROGRESS.md: a `fu9 (#41)` paragraph in "14b. Remote MCP server", decisions log lines (Design), the Commands
+- [x] 5. Consent before password (criterion 7); `test/authorize.test.ts` green.
+- [x] 6. `src/trusted-device.ts` and `loginAllowed` / `allow` (criterion 2); `test/authorize.test.ts` green.
+- [x] 7. PROGRESS.md: a `fu9 (#41)` paragraph in "14b. Remote MCP server", decisions log lines (Design), the Commands
       for Ahmad rows; `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
 - [ ] 8. (manual) After the CI deploy and with `MCP_OWNER_PASSWORD` set: sign in from Claude Code (`/mcp` →
       Authenticate); the browser keeps `__Host-stash-device`; call `/authorize` from one network 11 times in a minute →
@@ -292,6 +292,27 @@ the pull request. A decision marked OPEN stopped the run.
    `LOGIN_LIMITER` with a key prefix (same 5 a minute bucket config, shared counters per namespace).
 7. **The issue says "stop with BLOCKED" for a product decision** (criteria 2 and 5); both choices are reversible code,
    do not change PRD.md or the scope, so the run follows CLAUDE.md's narrower rule and records them here.
+8. **Ship review: `retry()` catches a failed `beginConsent`.** Why: the reviewer noted that after the reorder a wrong
+   password writes a new consent to KV, and a failed write (Free KV quota) was an unhandled 500; it now logs
+   `consent_restart_failed` and shows a 401 "Wrong password. Start the sign-in again." page that clears the used
+   consent cookie, with a test. Alternative: leave the 500 (the owner reloads `/authorize` either way).
+
+## Build notes
+
+Build session 1 (2026-12-21): slices 1-7 done; slice 8 is manual (Ahmad).
+
+- Criterion 3 needed no code: both new token-audience cases passed against the installed library 1.5.0 before any
+  change, as the Design said.
+- The test-writer found that the Agents SDK's MCP handler answers 403 on a `*.workers.dev` host when the `Host` header
+  does not match the URL (DNS-rebinding guard). `callPath` in `test/helpers.ts` now sends `Host` from the origin, as a
+  real request does; `src/` needs no change for it.
+- `test/agent.test.ts` imported `OWNER` from `src/agent`; it now imports it from `src/owner` (the plan drops the
+  re-export).
+- `link_requeued` logs `oldStatus` (`failed` or `queued`) next to the new `linkId`.
+- `errorCode` keeps a leading snake_case code only when it is at most 40 characters; `HTTP <3 digits>` becomes
+  `http_<code>` (the plan names `HTTP 404`; other statuses follow the same rule).
+- A wrong password with an approved consent: the 401 page carries the new consent's cookie and, appended, the used
+  consent's clearing cookie from `approveConsent`.
 
 ## Review notes
 

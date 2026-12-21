@@ -2,9 +2,7 @@ import { AIChatAgent } from '@cloudflare/ai-chat';
 import { getAgentByName, type Connection, type WSMessage } from 'agents';
 import { answerChat } from './chat';
 import { log } from './log';
-
-/** The one owner's agent name (PRD 4: one user). Only `ownerAgent` and `notifyOwner` use it to pick the agent. */
-export const OWNER = 'owner';
+import { OWNER } from './owner';
 
 /** A frame from a socket longer than this is dropped before the SDK stores anything. */
 export const MAX_FRAME_CHARS = 4096;
