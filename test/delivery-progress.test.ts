@@ -78,6 +78,74 @@ describe('PROGRESS.md: the summary fallback stays a Workflow step until a dynami
 	});
 });
 
+/** Returns the text of the `### <prefix>...` subsection (up to the next `##` or `###` heading), or '' if there is none. */
+function subsection(text: string, prefix: string): string {
+	const lines = text.split('\n');
+	const start = lines.findIndex((l) => l.startsWith(`### ${prefix}`));
+	if (start === -1) return '';
+	let end = start + 1;
+	while (end < lines.length && !/^#{2,3}\s/.test(lines[end])) end++;
+	return lines.slice(start, end).join('\n');
+}
+
+/** Splits a section into its list items: a `- ` line and its indented continuation lines, joined by spaces. */
+function items(text: string): string[] {
+	const out: string[] = [];
+	for (const line of text.split('\n')) {
+		if (line.startsWith('- ')) out.push(line);
+		else if (/^\s+\S/.test(line) && out.length > 0) out[out.length - 1] += ` ${line.trim()}`;
+	}
+	return out;
+}
+
+describe('PROGRESS.md: the decisions of fu6 (#35)', () => {
+	const decisions = items(section(progress, 'Decisions log')).filter((item) => item.includes('#35'));
+
+	it.each([
+		['the search rate limit (SEARCH_LIMITER, 429)', ['SEARCH_LIMITER', '429']],
+		['a failed embed or index still fails the link', ['embed', 'failed']],
+		['re-index through POST /api/reindex', ['/api/reindex']],
+		['orphan vectors removed, search asks for 20', ['orphan', '20']],
+		['the token budget of 500', ['token', '500']],
+		['the 10 s search timeout', ['timeout', '10 s']],
+		['no_ai_gateway as a NonRetryableError', ['no_ai_gateway', 'NonRetryableError']],
+	])('the Decisions log has an item with #35 on %s', (_label, words) => {
+		expect(decisions.length, 'no Decisions log item with #35').toBeGreaterThan(0);
+		const matching = decisions.filter((item) => words.every((word) => item.includes(word)));
+		expect(matching.length, `no #35 item with ${words.join(' and ')}`).toBeGreaterThan(0);
+	});
+});
+
+describe('PROGRESS.md: the fu6 paragraph under "9. Vectorize + KV" (#35)', () => {
+	const nine = subsection(progress, '9. Vectorize + KV');
+
+	it('the subsection names fu6 (#35)', () => {
+		expect(nine, 'no ### 9. Vectorize + KV heading').not.toBe('');
+		expect(nine).toContain('fu6 (#35)');
+	});
+
+	it('has the note for issue 18: the k6 search script warms the cache and expects 429 on misses', () => {
+		const note = items(nine).filter((item) => item.includes('k6') && item.includes('429') && item.includes('18'));
+		expect(note.length, 'no item with k6, 429 and 18').toBeGreaterThan(0);
+		expect(note[0]).toMatch(/warm/i);
+		expect(note[0]).toContain('http_req_failed');
+	});
+});
+
+describe('PROGRESS.md: Commands for Ahmad for fu6 (#35)', () => {
+	const commands = section(progress, 'Commands for Ahmad');
+
+	it('has a fu6 (#35) row that calls POST /api/reindex', () => {
+		const lines = commands.split('\n').filter((l) => l.includes('fu6 (#35)') && l.includes('/api/reindex'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	it('has a fu6 (#35) row for the search limit (429)', () => {
+		const lines = commands.split('\n').filter((l) => l.includes('fu6 (#35)') && l.includes('429'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});
+
 describe('PROGRESS.md: the demo step "Search in plain words" (#6)', () => {
 	it('the Demo script has a search line naming /api/search or Search, together with KV', () => {
 		const demo = section(progress, 'Demo script (fill in as milestones land)');

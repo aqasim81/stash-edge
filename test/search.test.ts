@@ -1,6 +1,8 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CACHE_TTL_SECONDS, cacheKey, MAX_QUERY_CHARS, normaliseQuery, TOP_K } from '../src/search';
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import * as searchModule from '../src/search';
+import { CACHE_TTL_SECONDS, cacheKey, MAX_QUERY_CHARS, normaliseQuery, TOP_K, type SearchResult } from '../src/search';
 import {
 	allLoggedLines,
 	callFetch,
@@ -8,6 +10,7 @@ import {
 	fakeAi,
 	fakeIndex,
 	fakeKv,
+	fakeLimiter,
 	fakeVector,
 	handler,
 	IncomingRequest,
@@ -16,13 +19,28 @@ import {
 	uniqueId,
 	type FakeIndex,
 	type FakeKv,
+	type FakeLimiter,
 	type FakeMatch,
 	type RunMock,
 } from './helpers';
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
+
+/**
+ * The exports the plan for #35 adds to `src/search.ts`, typed here so this file compiles before they exist:
+ * `QUERY_TOP_K` (Vectorize is asked for 20), `SEARCH_TIMEOUT_MS` (10 s) and `searchLinks` with a timeout.
+ */
+type PlannedSearch = {
+	QUERY_TOP_K: number;
+	SEARCH_TIMEOUT_MS: number;
+	searchLinks: (env: Env, query: string, timeoutMs?: number) => Promise<SearchResult[]>;
+};
+
+/** `src/search.ts` with the exports of #35. */
+const planned = searchModule as unknown as typeof searchModule & PlannedSearch;
 
 /** One search result as `GET /api/search` returns it. */
 type Result = {
@@ -40,38 +58,48 @@ type Result = {
 type SearchBody = { query: string; results: Result[] };
 
 /** A test env for search: fake AI, Vectorize and KV, the real local D1 (unless `db` is given), gateway `stash`. */
-type SearchEnv = { env: Env; run: RunMock; index: FakeIndex; cache: FakeKv };
+type SearchEnv = { env: Env; run: RunMock; index: FakeIndex; cache: FakeKv; limiter: FakeLimiter };
 
-/** What `searchEnv` fakes: the Vectorize matches (or a query error), the embedding answer, the D1 binding. */
-type SearchSetup = { matches?: FakeMatch[]; queryError?: Error; aiError?: Error; db?: D1Database; cache?: FakeKv };
+/**
+ * What `searchEnv` fakes: the Vectorize matches (or a query error), the embedding answer, the D1 binding, the KV
+ * namespace and the search limiter.
+ */
+type SearchSetup = { matches?: FakeMatch[]; queryError?: Error; aiError?: Error; db?: D1Database; cache?: FakeKv; limiter?: FakeLimiter };
 
-/** Builds a test env with fake `AI`, `SEARCH_INDEX` and `CACHE` bindings (the real ones are remote only). */
+/**
+ * Builds a test env with fake `AI`, `SEARCH_INDEX` and `CACHE` bindings (the real ones are remote only) and a
+ * `SEARCH_LIMITER` that allows every call unless the case gives its own (#35: the pool's simulated limiter would
+ * refuse the 11th miss a minute and break unrelated cases).
+ */
 function searchEnv(setup: SearchSetup = {}): SearchEnv {
 	const answer = setup.aiError ? { throws: setup.aiError } : { answer: { shape: [1, 768], data: [fakeVector(0.2)], pooling: 'cls' } };
 	const { ai, run } = fakeAi({ run: answer });
-	const index = fakeIndex(setup.matches ?? [], setup.queryError);
+	const index = fakeIndex({ matches: setup.matches, errors: setup.queryError ? { query: setup.queryError } : {} });
 	const cache = setup.cache ?? fakeKv();
+	const limiter = setup.limiter ?? fakeLimiter(true);
 	const testEnv = {
 		...env,
 		AI: ai,
 		AI_GATEWAY: 'stash',
 		SEARCH_INDEX: index.index,
 		CACHE: cache.kv,
+		SEARCH_LIMITER: limiter.limiter,
 		DB: setup.db ?? env.DB,
 	} as unknown as Env;
-	return { env: testEnv, run, index, cache };
+	return { env: testEnv, run, index, cache, limiter };
 }
 
-/** A `GET /api/search` request; `q` undefined leaves the parameter out. */
-function searchRequest(q?: string, method = 'GET') {
+/** A `GET /api/search` request; `q` undefined leaves the parameter out; `ip` sets `cf-connecting-ip`. */
+function searchRequest(q?: string, method = 'GET', ip?: string) {
 	const url = new URL('https://stash.test/api/search');
 	if (q !== undefined) url.searchParams.set('q', q);
-	return new IncomingRequest(url.href, { method });
+	const headers: Record<string, string> = ip ? { 'cf-connecting-ip': ip } : {};
+	return new IncomingRequest(url.href, { method, headers });
 }
 
-/** Sends `GET /api/search?q=` through the worker and waits for its background work. */
-function search(testEnv: Env, q?: string): Promise<Response> {
-	return callFetch(searchRequest(q), testEnv);
+/** Sends `GET /api/search?q=` through the worker (from `ip`, if given) and waits for its background work. */
+function search(testEnv: Env, q?: string, ip?: string): Promise<Response> {
+	return callFetch(searchRequest(q, 'GET', ip), testEnv);
 }
 
 /** Inserts a link row with the given status, title and summary. */
@@ -206,7 +234,7 @@ describe('GET /api/search?q=: up to 5 links with score, best first', () => {
 		expect(gateway.metadata?.kind).toBe('search');
 	});
 
-	it('asks Vectorize with the query vector and topK 5', async () => {
+	it('asks Vectorize with the query vector and topK 20 (QUERY_TOP_K, #35: over-fetch, then cut to TOP_K)', async () => {
 		spyOnConsole();
 		const t = searchEnv();
 
@@ -215,7 +243,7 @@ describe('GET /api/search?q=: up to 5 links with score, best first', () => {
 		expect(t.index.query).toHaveBeenCalledTimes(1);
 		const [vector, options] = t.index.query.mock.calls[0];
 		expect(vector).toEqual(fakeVector(0.2));
-		expect(options).toEqual(expect.objectContaining({ topK: 5 }));
+		expect(options).toEqual(expect.objectContaining({ topK: 20 }));
 	});
 
 	it('drops a match whose row is failed or missing', async () => {
@@ -484,5 +512,226 @@ describe('GET /api/search: the same query within 5 minutes is answered from KV',
 		expect(second.headers.get('x-stash-cache')).toBe('miss');
 		expect(t.cache.put).not.toHaveBeenCalled();
 		expect(t.run).toHaveBeenCalledTimes(2);
+	});
+});
+
+/** The IP a rate-limit case searches from. */
+const SEARCH_IP = '203.0.113.7';
+
+describe('GET /api/search: uncached searches are rate limited per IP (#35)', () => {
+	it('a miss calls SEARCH_LIMITER.limit once with { key: <cf-connecting-ip> }', async () => {
+		spyOnConsole();
+		const t = searchEnv();
+
+		const res = await search(t.env, 'limited miss', SEARCH_IP);
+
+		expect(res.status).toBe(200);
+		expect(t.limiter.limit).toHaveBeenCalledTimes(1);
+		expect(t.limiter.limit).toHaveBeenCalledWith({ key: SEARCH_IP });
+	});
+
+	it('a miss without cf-connecting-ip is limited under the key unknown', async () => {
+		spyOnConsole();
+		const t = searchEnv();
+
+		await search(t.env, 'no ip header');
+
+		expect(t.limiter.limit).toHaveBeenCalledTimes(1);
+		expect(t.limiter.limit).toHaveBeenCalledWith({ key: 'unknown' });
+	});
+
+	it('answers 429 { error: too_many_requests } when the limiter refuses, without calling ai.run, query or KV put', async () => {
+		spyOnConsole();
+		const id = uniqueId();
+		await insertRow(id);
+		const t = searchEnv({ matches: [{ id, score: 0.9 }], limiter: fakeLimiter(false) });
+
+		const res = await search(t.env, 'refused search', SEARCH_IP);
+
+		expect(res.status).toBe(429);
+		expect(await res.json()).toEqual({ error: 'too_many_requests' });
+		expect(t.run).not.toHaveBeenCalled();
+		expect(t.index.query).not.toHaveBeenCalled();
+		expect(t.cache.put).not.toHaveBeenCalled();
+	});
+
+	it('logs search_rate_limited on a refusal, without the IP or the query text', async () => {
+		const spies = spyOnConsole();
+		const secret = `quokka-${uniqueId()}`;
+		const t = searchEnv({ limiter: fakeLimiter(false) });
+
+		await search(t.env, secret, SEARCH_IP);
+
+		expect(allLoggedLines(spies).some((line) => line.event === 'search_rate_limited')).toBe(true);
+		const text = consoleText(spies).join('\n');
+		expect(text).not.toContain(SEARCH_IP);
+		expect(text).not.toContain(secret);
+	});
+
+	it('answers a cached query 200 hit without calling limit, also with a limiter that refuses', async () => {
+		spyOnConsole();
+		const cache = fakeKv();
+		const cached: SearchBody = { query: 'cached and limited', results: [] };
+		cache.store.set(`search:v1:${await sha256Hex('cached and limited')}`, JSON.stringify(cached));
+		const t = searchEnv({ cache, limiter: fakeLimiter(false) });
+
+		const res = await search(t.env, 'Cached and limited', SEARCH_IP);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('x-stash-cache')).toBe('hit');
+		expect(await res.json()).toEqual(cached);
+		expect(t.limiter.limit).not.toHaveBeenCalled();
+	});
+
+	it('never calls limit for a bad_query', async () => {
+		spyOnConsole();
+		const t = searchEnv();
+
+		const res = await search(t.env, '   ', SEARCH_IP);
+
+		expect(res.status).toBe(400);
+		expect(t.limiter.limit).not.toHaveBeenCalled();
+	});
+
+	it('goes on with the search (200) when limit throws, and logs search_limiter_failed', async () => {
+		const spies = spyOnConsole();
+		const id = uniqueId();
+		await insertRow(id);
+		const t = searchEnv({ matches: [{ id, score: 0.8 }], limiter: fakeLimiter('throw') });
+
+		const res = await search(t.env, 'limiter throws', SEARCH_IP);
+
+		expect(res.status).toBe(200);
+		expect((await res.json<SearchBody>()).results.map((r) => r.id)).toEqual([id]);
+		expect(t.limiter.limit).toHaveBeenCalledTimes(1);
+		expect(allLoggedLines(spies).some((line) => line.event === 'search_limiter_failed')).toBe(true);
+	});
+});
+
+describe('GET /api/search: over-fetch, so orphans do not shrink results (#35)', () => {
+	it('QUERY_TOP_K is 20 and TOP_K stays 5', () => {
+		expect(planned.QUERY_TOP_K).toBe(20);
+		expect(TOP_K).toBe(5);
+	});
+
+	it('gives 5 results, best first, from 7 matches whose 2nd is an orphan (no row) and 4th is failed', async () => {
+		spyOnConsole();
+		const ids = Array.from({ length: 7 }, () => uniqueId());
+		for (const [i, id] of ids.entries()) {
+			if (i === 1) continue; // the orphan: a vector without a row
+			await insertRow(id, { status: i === 3 ? 'failed' : 'done' });
+		}
+		const t = searchEnv({ matches: ids.map((id, i) => ({ id, score: 0.9 - i * 0.1 })) });
+
+		const res = await search(t.env, 'orphan among the top five');
+
+		expect(res.status).toBe(200);
+		const body = await res.json<SearchBody>();
+		expect(body.results.map((r) => r.id)).toEqual([ids[0], ids[2], ids[4], ids[5], ids[6]]);
+		expect(body.results.map((r) => r.status)).toEqual(Array<string>(5).fill('done'));
+	});
+
+	it('cuts 20 done matches to 5 results, the 5 best', async () => {
+		spyOnConsole();
+		const ids = Array.from({ length: 20 }, () => uniqueId());
+		for (const id of ids) await insertRow(id);
+		const t = searchEnv({ matches: ids.map((id, i) => ({ id, score: 0.99 - i * 0.01 })) });
+
+		const body = await (await search(t.env, 'twenty done matches')).json<SearchBody>();
+
+		expect(body.results.map((r) => r.id)).toEqual(ids.slice(0, 5));
+	});
+});
+
+/** What a promise settled with, recorded without awaiting it: `pending` until it settles. */
+type Outcome = { state: 'pending' } | { state: 'resolved'; value: unknown } | { state: 'rejected'; error: unknown };
+
+/** Watches a promise, so a test can check whether it settled while it moves the fake clock. */
+function watch(promise: Promise<unknown>): { outcome: Outcome } {
+	const box: { outcome: Outcome } = { outcome: { state: 'pending' } };
+	promise.then(
+		(value: unknown) => {
+			box.outcome = { state: 'resolved', value };
+		},
+		(error: unknown) => {
+			box.outcome = { state: 'rejected', error };
+		},
+	);
+	return box;
+}
+
+/** A promise that never settles: a hanging Workers AI or Vectorize call. */
+function never(): Promise<never> {
+	return new Promise<never>(() => undefined);
+}
+
+describe('searchLinks: 10 s timeout on the embed call and the Vectorize query (#35)', () => {
+	it('SEARCH_TIMEOUT_MS is 10_000', () => {
+		expect(planned.SEARCH_TIMEOUT_MS).toBe(10_000);
+	});
+
+	it('rejects with search_timeout when ai.run never settles, at 10 s and not at 9 s', async () => {
+		spyOnConsole();
+		vi.useFakeTimers();
+		const t = searchEnv();
+		t.run.mockImplementation(() => never());
+
+		const box = watch(planned.searchLinks(t.env, 'hanging embed'));
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(box.outcome.state).toBe('pending');
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(box.outcome.state).toBe('rejected');
+		expect(box.outcome.state === 'rejected' && (box.outcome.error as Error).message).toBe('search_timeout');
+		expect(t.index.query).not.toHaveBeenCalled();
+	});
+
+	it('rejects with search_timeout when the Vectorize query never settles, at 10 s and not at 9 s', async () => {
+		spyOnConsole();
+		vi.useFakeTimers();
+		const t = searchEnv();
+		t.index.query.mockImplementation(() => never());
+
+		const box = watch(planned.searchLinks(t.env, 'hanging query'));
+		await vi.waitFor(() => expect(t.index.query).toHaveBeenCalled());
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(box.outcome.state).toBe('pending');
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(box.outcome.state).toBe('rejected');
+		expect(box.outcome.state === 'rejected' && (box.outcome.error as Error).message).toBe('search_timeout');
+	});
+
+	it('leaves no timer behind after a normal search', async () => {
+		spyOnConsole();
+		vi.useFakeTimers();
+		const t = searchEnv();
+
+		await planned.searchLinks(t.env, 'quick search');
+
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('answers GET /api/search 503 search_unavailable and logs search_failed with search_timeout when ai.run hangs', async () => {
+		const spies = spyOnConsole();
+		vi.useFakeTimers();
+		const t = searchEnv();
+		t.run.mockImplementation(() => never());
+		const ctx = createExecutionContext();
+
+		const box = watch(Promise.resolve(handler.fetch(searchRequest('hanging request'), t.env, ctx)));
+		// handleSearch hashes the query and reads KV before the timer exists: move the clock once ai.run was reached.
+		await vi.waitFor(() => expect(t.run).toHaveBeenCalled());
+		await vi.advanceTimersByTimeAsync(10_000);
+		await vi.waitFor(() => expect(box.outcome.state).not.toBe('pending'));
+
+		expect(box.outcome.state).toBe('resolved');
+		const res = (box.outcome as { value: Response }).value;
+		expect(res.status).toBe(503);
+		expect(await res.json()).toEqual({ error: 'search_unavailable' });
+		await waitOnExecutionContext(ctx);
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'search_failed');
+		expect(failed.map((line) => line.error)).toContain('search_timeout');
+		expect(t.cache.put).not.toHaveBeenCalled();
 	});
 });

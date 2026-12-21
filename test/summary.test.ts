@@ -387,18 +387,32 @@ describe('summarise(): permanent errors are not retried (#32)', () => {
 		expect(error).not.toBeInstanceOf(NonRetryableError);
 	});
 
-	it('keeps no_ai_gateway a plain Error (not a NonRetryableError)', async () => {
+	it('throws no_ai_gateway as a NonRetryableError, a configuration error that retries cannot fix; ai.run is not called (#35)', async () => {
 		spyOnConsole();
-		const { ai } = aiAnswering({ answer: choices('Text.') });
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
 
 		const error: unknown = await summarise(ai, SUMMARY_MODEL, '', 'link-no-gateway-2', PAGE).then(
 			() => null,
 			(e: unknown) => e,
 		);
 
-		expect(error).toBeInstanceOf(Error);
-		expect(error).not.toBeInstanceOf(NonRetryableError);
+		expect(error).toBeInstanceOf(NonRetryableError);
 		expect((error as Error).message).toBe('no_ai_gateway');
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	it('throws no_ai_gateway as a NonRetryableError for the fallback model too (#35)', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: { response: 'Text.' } });
+
+		const error: unknown = await summarise(ai, FALLBACK_MODEL, '', 'link-no-gateway-3', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe('no_ai_gateway');
+		expect(run).not.toHaveBeenCalled();
 	});
 });
 

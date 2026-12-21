@@ -1,5 +1,6 @@
 import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as searchIndexModule from '../src/search-index';
 import {
 	embed,
 	EMBEDDING_DIMENSIONS,
@@ -8,12 +9,37 @@ import {
 	embeddingText,
 	indexLink,
 	MAX_EMBED_CHARS,
+	type SearchIndex,
 } from '../src/search-index';
 import { allLoggedLines, fakeAi, fakeIndex, fakeVector, mockFetch, spyOnConsole, type AiRunAnswer, type RunMock } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
+
+/**
+ * The exports the plan for #35 adds to `src/search-index.ts`, typed here so this file compiles before they exist:
+ * the token budget, the token estimate and the vector removal.
+ */
+type PlannedSearchIndex = {
+	MAX_EMBED_TOKENS: number;
+	estimateTokens: (text: string) => number;
+	removeVector: (index: SearchIndex, linkId: string) => Promise<{ removed: string }>;
+};
+
+/** `src/search-index.ts` with the exports of #35. */
+const planned = searchIndexModule as unknown as typeof searchIndexModule & PlannedSearchIndex;
+
+/** `n` CJK characters (a dense non-Latin page: one token per character). */
+function cjk(n: number): string {
+	const chars = '東京都日本語文章検索要約';
+	return Array.from({ length: n }, (_, i) => chars[i % chars.length]).join('');
+}
+
+/** True when the text has a UTF-16 surrogate without its pair (a character cut in half). */
+function hasLoneSurrogate(text: string): boolean {
+	return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+}
 
 /** One recorded `ai.run` call of an embedding, typed as the plan describes it. */
 type EmbedCall = {
@@ -231,5 +257,102 @@ describe('indexLink(index, linkId, vector): upsert with the link id as vector id
 		upsert.mockImplementation(() => Promise.reject(new Error('VECTOR_UPSERT_ERROR: unavailable')));
 
 		await expect(indexLink(index, 'link-index-5', fakeVector())).rejects.toThrow('VECTOR_UPSERT_ERROR');
+	});
+});
+
+describe('embed: no_ai_gateway is not retried (#35)', () => {
+	it('rejects with a NonRetryableError whose message is no_ai_gateway when the gateway id is empty; ai.run is not called', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: embedding([fakeVector()]) });
+
+		const error = await embedError(ai, '', 'text', { linkId: 'link-no-gateway', kind: 'link' });
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe('no_ai_gateway');
+		expect(run).not.toHaveBeenCalled();
+	});
+});
+
+describe('removeVector(index, linkId): removes an orphan vector (#35)', () => {
+	it('calls deleteByIds([linkId]) once and returns { removed: linkId }', async () => {
+		spyOnConsole();
+		const fake = fakeIndex({ stored: ['link-remove-1', 'link-keep-1'] });
+
+		const result = await planned.removeVector(fake.index, 'link-remove-1');
+
+		expect(result).toEqual({ removed: 'link-remove-1' });
+		expect(fake.deleteByIds).toHaveBeenCalledTimes(1);
+		expect(fake.deleteByIds).toHaveBeenCalledWith(['link-remove-1']);
+		expect([...fake.stored]).toEqual(['link-keep-1']);
+	});
+
+	it('logs vector_removed with the linkId and the mutationId', async () => {
+		const spies = spyOnConsole();
+		const fake = fakeIndex({ stored: ['link-remove-2'] });
+
+		await planned.removeVector(fake.index, 'link-remove-2');
+
+		const lines = allLoggedLines(spies).filter((line) => line.event === 'vector_removed');
+		expect(lines).toHaveLength(1);
+		expect(lines[0].linkId).toBe('link-remove-2');
+		expect(lines[0].mutationId).toBe('mutation-delete-1');
+	});
+
+	it('rejects when deleteByIds fails (the step retries it)', async () => {
+		spyOnConsole();
+		const fake = fakeIndex({ errors: { deleteByIds: new Error('VECTOR_DELETE_ERROR: unavailable') } });
+
+		await expect(planned.removeVector(fake.index, 'link-remove-3')).rejects.toThrow('VECTOR_DELETE_ERROR');
+	});
+});
+
+describe('the embedding text fits the token budget of bge-base (512 tokens) (#35)', () => {
+	it('MAX_EMBED_TOKENS is 500', () => {
+		expect(planned.MAX_EMBED_TOKENS).toBe(500);
+	});
+
+	it('estimateTokens counts each CJK character as 1 and hello as 2', () => {
+		expect(planned.estimateTokens('東京都')).toBe(3);
+		expect(planned.estimateTokens(cjk(1500))).toBe(1500);
+		expect(planned.estimateTokens('hello')).toBe(2);
+	});
+
+	it('embeddingText of a title and 1500 CJK characters stays within 500 estimated tokens, title first', () => {
+		const text = embeddingText('タイトル', null, cjk(1500));
+
+		expect(planned.estimateTokens(text)).toBeLessThanOrEqual(500);
+		expect(text.length).toBeGreaterThan(400);
+		expect(text.startsWith('タイトル\n\n')).toBe(true);
+	});
+
+	it('keeps an English title and a 600-character summary unchanged', () => {
+		const summary = 'Workers cache pages close to users, so a second visit is fast and cheap. '.repeat(10).slice(0, 600);
+		expect(summary).toHaveLength(600);
+
+		expect(embeddingText('Edge caching guide', summary, 'excerpt')).toBe(`Edge caching guide\n\n${summary}`);
+	});
+
+	it('never cuts a text of emoji inside a surrogate pair', () => {
+		const text = embeddingText('T', null, '😀'.repeat(1000));
+
+		expect(hasLoneSurrogate(text)).toBe(false);
+		expect(planned.estimateTokens(text)).toBeLessThanOrEqual(500);
+		expect(text.startsWith('T\n\n😀')).toBe(true);
+	});
+
+	it('embed resolves to the vector for embeddingText(タイトル, 1500 CJK characters) with a model that rejects input over 512 characters', async () => {
+		spyOnConsole();
+		const vector = fakeVector(0.4);
+		const { ai, run } = aiAnswering({ answer: embedding([vector]) });
+		run.mockImplementation((_model, inputs) => {
+			const [input] = (inputs as { text: string[] }).text;
+			if (input.length > 512) return Promise.reject(new Error('AiError: 5006: input too long (over 512 tokens)'));
+			return Promise.resolve(embedding([vector]));
+		});
+
+		const text = embeddingText('タイトル', null, cjk(1500));
+
+		await expect(embed(ai, 'stash', text, { linkId: 'link-cjk', kind: 'link' })).resolves.toEqual(vector);
+		expect(run).toHaveBeenCalledTimes(1);
 	});
 });

@@ -28,19 +28,51 @@ export type Link = {
 export type SendMock = MockInstance<(message: LinkMessage) => Promise<void>>;
 export type LimitMock = MockInstance<(options: RateLimitOptions) => Promise<RateLimitOutcome>>;
 
-/** A test env with a fake queue producer and a fake rate limiter, plus the mocks to inspect them. */
-export type TestEnv = { env: Env; send: SendMock; limit: LimitMock };
+/**
+ * A test env with a fake queue producer, a fake save limiter (`limit`), a fake Vectorize index (`index`, #35) and
+ * always-allow `SEARCH_LIMITER` and `REINDEX_LIMITER` fakes (#35), plus the mocks to inspect them.
+ */
+export type TestEnv = {
+	env: Env;
+	send: SendMock;
+	limit: LimitMock;
+	index: FakeIndex;
+	searchLimiter: FakeLimiter;
+	reindexLimiter: FakeLimiter;
+};
 
-/** Builds a test env: the real D1 and Workflow, a fake queue, and a limiter that allows (or refuses) every call. */
+/**
+ * Builds a test env: the real D1 and Workflow, a fake queue, a save limiter that allows (or refuses) every call, a
+ * fake `SEARCH_INDEX` (the real one is remote only) and search and reindex limiters that allow every call (the pool's
+ * simulated limiters would refuse after a few calls and break unrelated cases).
+ */
 export function makeTestEnv(allow = true): TestEnv {
 	const send = vi.fn<(message: LinkMessage) => Promise<void>>(() => Promise.resolve());
 	const limit = vi.fn<(options: RateLimitOptions) => Promise<RateLimitOutcome>>(() => Promise.resolve({ success: allow }));
-	const testEnv: Env = {
+	const index = fakeIndex();
+	const searchLimiter = fakeLimiter(true);
+	const reindexLimiter = fakeLimiter(true);
+	// Cast: SEARCH_LIMITER and REINDEX_LIMITER are added to `Env` by `wrangler types` once the bindings exist (#35).
+	const testEnv = {
 		...env,
 		LINKS_QUEUE: { send } as unknown as Queue,
 		SAVE_LIMITER: { limit },
-	};
-	return { env: testEnv, send, limit };
+		SEARCH_INDEX: index.index,
+		SEARCH_LIMITER: searchLimiter.limiter,
+		REINDEX_LIMITER: reindexLimiter.limiter,
+	} as unknown as Env;
+	return { env: testEnv, send, limit, index, searchLimiter, reindexLimiter };
+}
+
+/** A fake rate limiter binding and its `limit` mock. */
+export type FakeLimiter = { limiter: RateLimit; limit: Mock<(options: RateLimitOptions) => Promise<RateLimitOutcome>> };
+
+/** A fake rate limiter: `limit` answers `{ success: allow }`, or rejects for `'throw'`. */
+export function fakeLimiter(allow: boolean | 'throw' = true): FakeLimiter {
+	const limit: FakeLimiter['limit'] = vi.fn(() =>
+		allow === 'throw' ? Promise.reject(new Error('rate limiter unavailable in test')) : Promise.resolve({ success: allow }),
+	);
+	return { limiter: { limit }, limit };
 }
 
 /** Builds a test env whose rate limiter refuses every call. */
@@ -402,7 +434,8 @@ export function fakeVector(value = 0.01, length = VECTOR_LENGTH): number[] {
  * Vectorize) with successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome,
  * Workers AI or Vectorize. The fallback steps are mocked too, in case they run. The summary steps (#5) return
  * `{ summary: 'A summary.' }`; `embed` (#6) returns `{ vector }` and `index` returns `{ indexed: <linkId> }` (both
- * objects, so the mock is always used). The two pacing sleeps are disabled by name.
+ * objects, so the mock is always used); `remove vector` (#35) returns `{ removed: <linkId> }`. The two pacing sleeps
+ * are disabled by name.
  */
 export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg', linkId = 'test-link'): Promise<void> {
 	const finalUrl = 'https://example.com/';
@@ -420,6 +453,8 @@ export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'sc
 	// The search index steps (#6): Workers AI embedding and Vectorize upsert.
 	await m.mockStepResult({ name: 'embed' }, { vector: fakeVector() });
 	await m.mockStepResult({ name: 'index' }, { indexed: linkId });
+	// The vector removal on the failure path (#35).
+	await m.mockStepResult({ name: 'remove vector' }, { removed: linkId });
 }
 
 /** A fake Workers KV namespace backed by a Map, with mocks to inspect `get` and `put`. */
@@ -452,20 +487,64 @@ export function fakeKv(): FakeKv {
 /** One match of the fake Vectorize `query`. */
 export type FakeMatch = { id: string; score: number };
 
-/** The fake Vectorize index: `query` and `upsert` mocks (and `insert`, which the app must never call). */
+/** The fake Vectorize methods that can be given an error. */
+export type FakeIndexMethod = 'query' | 'upsert' | 'getByIds' | 'deleteByIds';
+
+/**
+ * The fake Vectorize index: `query`, `upsert`, `getByIds` and `deleteByIds` mocks (and `insert`, which the app must
+ * never call), and `stored`, the ids that have a vector.
+ */
 export type FakeIndex = {
 	index: Vectorize;
+	stored: Set<string>;
 	query: Mock<(vector: number[], options?: Record<string, unknown>) => Promise<unknown>>;
 	upsert: Mock<(vectors: { id: string; values: number[] }[]) => Promise<unknown>>;
 	insert: Mock<(vectors: unknown[]) => Promise<unknown>>;
+	getByIds: Mock<(ids: string[]) => Promise<{ id: string; values: number[] }[]>>;
+	deleteByIds: Mock<(ids: string[]) => Promise<unknown>>;
 };
 
-/** A fake Vectorize index: `query` answers `{ count, matches }` (or rejects with `error`), `upsert` a mutation id. */
-export function fakeIndex(matches: FakeMatch[] = [], error?: Error): FakeIndex {
-	const query: FakeIndex['query'] = vi.fn(() =>
-		error ? Promise.reject(error) : Promise.resolve({ count: matches.length, matches: matches.map((m) => ({ ...m })) }),
+/** What a fake index starts with: the `query` matches, the ids already stored, and an error per method. */
+export type FakeIndexSetup = { matches?: FakeMatch[]; stored?: Iterable<string>; errors?: Partial<Record<FakeIndexMethod, Error>> };
+
+/**
+ * A fake Vectorize index that keeps a `Set` of stored ids: `upsert` adds the ids, `deleteByIds` removes them (both
+ * answer `{ mutationId }`), `getByIds` returns `{ id, values }` for the stored ids only, `query` answers
+ * `{ count, matches }` with at most `topK` of the matches. A method given an error in `errors` rejects with it on
+ * every call.
+ */
+export function fakeIndex(setup: FakeIndexSetup = {}): FakeIndex {
+	const matches = setup.matches ?? [];
+	const errors = setup.errors ?? {};
+	const stored = new Set(setup.stored ?? []);
+	const fail = (method: FakeIndexMethod): Promise<never> | null => {
+		const error = errors[method];
+		return error ? Promise.reject(error) : null;
+	};
+	// Like Vectorize, `query` answers at most `topK` matches (in the order given, which tests write best first).
+	const query: FakeIndex['query'] = vi.fn((_vector: number[], options?: Record<string, unknown>) => {
+		const failed = fail('query');
+		if (failed) return failed;
+		const topK = typeof options?.topK === 'number' ? options.topK : matches.length;
+		const answer = matches.slice(0, topK).map((m) => ({ ...m }));
+		return Promise.resolve({ count: answer.length, matches: answer });
+	});
+	const upsert: FakeIndex['upsert'] = vi.fn((vectors: { id: string; values: number[] }[]) => {
+		const failed = fail('upsert');
+		if (failed) return failed;
+		for (const v of vectors) stored.add(v.id);
+		return Promise.resolve({ mutationId: 'mutation-1' });
+	});
+	const getByIds: FakeIndex['getByIds'] = vi.fn(
+		(ids: string[]) => fail('getByIds') ?? Promise.resolve(ids.filter((id) => stored.has(id)).map((id) => ({ id, values: fakeVector() }))),
 	);
-	const upsert: FakeIndex['upsert'] = vi.fn(() => Promise.resolve({ mutationId: 'mutation-1' }));
+	const deleteByIds: FakeIndex['deleteByIds'] = vi.fn((ids: string[]) => {
+		const failed = fail('deleteByIds');
+		if (failed) return failed;
+		for (const id of ids) stored.delete(id);
+		return Promise.resolve({ mutationId: 'mutation-delete-1' });
+	});
 	const insert: FakeIndex['insert'] = vi.fn(() => Promise.reject(new Error('insert must not be used: upsert keeps one vector per link')));
-	return { index: { query, upsert, insert } as unknown as Vectorize, query, upsert, insert };
+	const index = { query, upsert, insert, getByIds, deleteByIds } as unknown as Vectorize;
+	return { index, stored, query, upsert, insert, getByIds, deleteByIds };
 }

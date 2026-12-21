@@ -14,6 +14,7 @@ import {
 	consoleText,
 	countLinks,
 	expectOnlySiteverify,
+	handler,
 	loggedEvents,
 	makeRefusingTestEnv,
 	makeTestEnv,
@@ -285,6 +286,91 @@ describe('POST /api/links: re-saving a failed link', () => {
 		expect(t.send).not.toHaveBeenCalled();
 		expect(await findByUrl(url)).toEqual(before);
 		expectOnlySiteverify(fetchSpy, 1);
+	});
+
+	it("removes the old id's vector: deleteByIds([old id]) once, and answers 200 with the new id (#35)", async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const url = 'https://example.com/requeue-remove-vector';
+
+		const first = await postLink(t.env, { url, token: 'ok' });
+		const { link: failed } = await first.json<{ link: Link }>();
+		expect(failed.status).toBe('failed');
+		t.index.stored.add(failed.id);
+
+		const second = await postLink(t.env, { url, token: 'ok' });
+
+		expect(second.status).toBe(200);
+		const { link } = await second.json<{ link: Link }>();
+		expect(link.id).not.toBe(failed.id);
+		expect(link.status).toBe('queued');
+		expect(t.index.deleteByIds).toHaveBeenCalledTimes(1);
+		expect(t.index.deleteByIds).toHaveBeenCalledWith([failed.id]);
+		expect(t.index.stored.has(failed.id)).toBe(false);
+	});
+
+	it('still answers 200 with the new id when deleteByIds rejects, and logs vector_not_removed (#35)', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		t.index.deleteByIds.mockImplementation(() => Promise.reject(new Error('VECTOR_DELETE_ERROR: unavailable')));
+		const url = 'https://example.com/requeue-remove-vector-fails';
+
+		const first = await postLink(t.env, { url, token: 'ok' });
+		const { link: failed } = await first.json<{ link: Link }>();
+
+		const second = await postLink(t.env, { url, token: 'ok' });
+
+		expect(second.status).toBe(200);
+		const { link } = await second.json<{ link: Link }>();
+		expect(link.id).not.toBe(failed.id);
+		expect(link.status).toBe('queued');
+		expect(t.index.deleteByIds).toHaveBeenCalledWith([failed.id]);
+		expect(allLoggedLines(spies).some((line) => line.event === 'vector_not_removed')).toBe(true);
+	});
+
+	it('removes the old vector inside ctx.waitUntil(): the answer does not wait for deleteByIds (#35)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const url = 'https://example.com/requeue-remove-vector-wait-until';
+		const first = await postLink(t.env, { url, token: 'ok' });
+		const { link: failed } = await first.json<{ link: Link }>();
+		t.index.deleteByIds.mockImplementation(() => new Promise<never>(() => undefined));
+		const waitUntil = vi.fn((_promise: Promise<unknown>) => undefined);
+		const ctx = { waitUntil, passThroughOnException: vi.fn(), props: {} } as unknown as ExecutionContext;
+		const request = new IncomingRequest('https://stash.test/api/links', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.1' },
+			body: JSON.stringify({ url, token: 'ok' }),
+		});
+
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('the answer waited for deleteByIds')), 2000);
+		});
+		const res = await Promise.race([handler.fetch(request, t.env, ctx), timeout]).finally(() => clearTimeout(timer));
+
+		expect(res.status).toBe(200);
+		expect(t.index.deleteByIds).toHaveBeenCalledWith([failed.id]);
+		expect(waitUntil).toHaveBeenCalled();
+	});
+
+	it('removes no vector for a new link or a re-saved done link (#35)', async () => {
+		mockSiteverify(true);
+		const t = makeTestEnv();
+		const url = 'https://example.com/requeue-done-no-vector-removal';
+		await insertLink('requeue-done-vector-1', url, '2020-01-01T00:00:00.000Z');
+		await env.DB.prepare("UPDATE links SET status = 'done' WHERE id = ?").bind('requeue-done-vector-1').run();
+
+		expect((await postLink(t.env, { url: 'https://example.com/new-no-vector-removal', token: 'ok' })).status).toBe(201);
+		expect((await postLink(t.env, { url, token: 'ok' })).status).toBe(200);
+
+		expect(t.index.deleteByIds).not.toHaveBeenCalled();
 	});
 
 	it('answers 201 with the queued link, not 500, when the queue send fails and marking the row failed fails too', async () => {
