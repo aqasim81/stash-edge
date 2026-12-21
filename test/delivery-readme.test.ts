@@ -29,6 +29,12 @@ describe('README: live URL, deploy and previews', () => {
 	});
 });
 
+describe('README: summary evaluation report (#7)', () => {
+	it('links docs/eval-report.md with a Markdown link', () => {
+		expect(readme).toMatch(/\]\((?:\.\/)?docs\/eval-report\.md\)/);
+	});
+});
+
 describe('README: how to connect an MCP client (#9)', () => {
 	const connect = section(readme, 'Connect an MCP client');
 
