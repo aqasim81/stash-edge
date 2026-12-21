@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { QUEUE_MAX_RETRIES } from '../src/link-status';
+import vitestConfigText from '../vitest.config.mts?raw';
 import wranglerText from '../wrangler.jsonc?raw';
 import { parseJsonc } from './jsonc';
 
@@ -53,5 +54,33 @@ describe('wrangler.jsonc', () => {
 		expect(rate).toBeGreaterThan(0);
 		expect(rate).toBeLessThanOrEqual(1);
 		expect(o?.issues?.enabled).toBe(true);
+	});
+});
+
+/** Every R2 bucket name declared anywhere in `wrangler.jsonc` (top level, environments, previews). */
+function bucketNames(value: unknown): string[] {
+	if (Array.isArray(value)) return value.flatMap(bucketNames);
+	if (!value || typeof value !== 'object') return [];
+	const record = value as Record<string, unknown>;
+	const own = typeof record.bucket_name === 'string' && typeof record.binding === 'string' ? [record.bucket_name] : [];
+	return [...own, ...Object.values(record).flatMap(bucketNames)];
+}
+
+describe('wrangler.jsonc: R2 buckets', () => {
+	const names = bucketNames(parseJsonc(wranglerText));
+
+	it('declares stash-screenshots and stash-screenshots-staging', () => {
+		expect(names).toContain('stash-screenshots');
+		expect(names).toContain('stash-screenshots-staging');
+	});
+
+	it('uses valid bucket names only (lowercase letters, digits and hyphens, 3 to 63 characters)', () => {
+		for (const name of names) expect(name, name).toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+	});
+});
+
+describe('vitest.config.mts', () => {
+	it('turns remote bindings off, so the tests never need a Cloudflare login (Workers AI stays a fake)', () => {
+		expect(vitestConfigText).toMatch(/remoteBindings:\s*false/);
 	});
 });

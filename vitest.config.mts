@@ -5,6 +5,8 @@ export default defineConfig({
 	plugins: [
 		cloudflareTest(async () => ({
 			wrangler: { configPath: './wrangler.jsonc' },
+			// Workers AI is remote only; tests pass fakes, so CI (no credentials) and a logged-in session behave alike.
+			remoteBindings: false,
 			miniflare: {
 				// Tests never depend on the local secrets file, so they run the same locally and in CI.
 				bindings: {

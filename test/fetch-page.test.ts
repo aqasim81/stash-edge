@@ -1,12 +1,16 @@
 import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_PAGE_BYTES, fetchPage, isBlockedHost } from '../src/fetch-page';
-import { fetchTitle } from '../src/process-link';
+import { MAX_PAGE_BYTES, assertFetchable, extractTitle, fetchPage, isBlockedHost } from '../src/fetch-page';
 import { type FakePage, fetchedRedirectModes, fetchedUrls, mockFetch } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
+
+/** Fetches a page (SSRF-checked, at most 512 KB) and returns its `<title>`, as the fallback page step does. */
+async function titleOf(url: string): Promise<string | null> {
+	return extractTitle(await fetchPage(url));
+}
 
 /** Waits for a promise that must reject and returns what it rejected with. */
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -128,12 +132,12 @@ describe('isBlockedHost() documented limit: names are not resolved', () => {
 	it('fetches https://127.0.0.1.nip.io/ once and returns its title (the deployed runtime, not this check, refuses it)', async () => {
 		const fetchSpy = mockFetch('pass', { 'https://127.0.0.1.nip.io/': htmlPage('Nip') });
 
-		expect(await fetchTitle('https://127.0.0.1.nip.io/')).toBe('Nip');
+		expect(await titleOf('https://127.0.0.1.nip.io/')).toBe('Nip');
 		expect(fetchedUrls(fetchSpy)).toEqual(['https://127.0.0.1.nip.io/']);
 	});
 });
 
-describe('fetchTitle() SSRF protection', () => {
+describe('fetchPage() + extractTitle() SSRF protection', () => {
 	it.each([
 		'http://2130706433/',
 		'http://[::ffff:127.0.0.1]/',
@@ -143,7 +147,7 @@ describe('fetchTitle() SSRF protection', () => {
 	])('refuses %s with a NonRetryableError, without any fetch', async (url) => {
 		const fetchSpy = mockFetch();
 
-		const error = await rejection(fetchTitle(url));
+		const error = await rejection(titleOf(url));
 
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message).toContain('blocked_address');
@@ -153,7 +157,7 @@ describe('fetchTitle() SSRF protection', () => {
 	it('refuses a redirect to the metadata address after exactly one fetch', async () => {
 		const fetchSpy = mockFetch('pass', { 'https://example.com/redir-meta': redirectTo('http://169.254.169.254/') });
 
-		const error = await rejection(fetchTitle('https://example.com/redir-meta'));
+		const error = await rejection(titleOf('https://example.com/redir-meta'));
 
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message).toContain('blocked_address');
@@ -166,14 +170,14 @@ describe('fetchTitle() SSRF protection', () => {
 			'https://example.com/manual/end': htmlPage('Manual'),
 		});
 
-		expect(await fetchTitle('https://example.com/manual/start')).toBe('Manual');
+		expect(await titleOf('https://example.com/manual/start')).toBe('Manual');
 		expect(fetchedRedirectModes(fetchSpy)).toEqual(['manual', 'manual']);
 	});
 
 	it('refuses a redirect to an ftp: URL without fetching it', async () => {
 		const fetchSpy = mockFetch('pass', { 'https://example.com/redir-ftp': redirectTo('ftp://example.com/file.txt', 301) });
 
-		await rejection(fetchTitle('https://example.com/redir-ftp'));
+		await rejection(titleOf('https://example.com/redir-ftp'));
 
 		expect(fetchedUrls(fetchSpy)).toEqual(['https://example.com/redir-ftp']);
 	});
@@ -181,7 +185,7 @@ describe('fetchTitle() SSRF protection', () => {
 	it('refuses a malformed redirect Location with bad_redirect after exactly one fetch', async () => {
 		const fetchSpy = mockFetch('pass', { 'https://example.com/redir-bad': redirectTo('http://[') });
 
-		const error = await rejection(fetchTitle('https://example.com/redir-bad'));
+		const error = await rejection(titleOf('https://example.com/redir-bad'));
 
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message).toContain('bad_redirect');
@@ -193,7 +197,7 @@ describe('fetchTitle() SSRF protection', () => {
 		for (let i = 0; i < 7; i++) pages[`https://example.com/hop/${i}`] = redirectTo(`https://example.com/hop/${i + 1}`);
 		const fetchSpy = mockFetch('pass', pages);
 
-		const error = await rejection(fetchTitle('https://example.com/hop/0'));
+		const error = await rejection(titleOf('https://example.com/hop/0'));
 
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message).toContain('too_many_redirects');
@@ -205,7 +209,7 @@ describe('fetchTitle() SSRF protection', () => {
 		for (let i = 0; i < 5; i++) pages[`https://example.com/five/${i}`] = redirectTo(`https://example.com/five/${i + 1}`);
 		const fetchSpy = mockFetch('pass', pages);
 
-		expect(await fetchTitle('https://example.com/five/0')).toBe('Five hops');
+		expect(await titleOf('https://example.com/five/0')).toBe('Five hops');
 		expect(fetchSpy).toHaveBeenCalledTimes(6);
 	});
 
@@ -215,16 +219,16 @@ describe('fetchTitle() SSRF protection', () => {
 			'https://example.com/rel/end': htmlPage('Relative'),
 		});
 
-		expect(await fetchTitle('https://example.com/rel/start')).toBe('Relative');
+		expect(await titleOf('https://example.com/rel/start')).toBe('Relative');
 		expect(fetchedUrls(fetchSpy)).toEqual(['https://example.com/rel/start', 'https://example.com/rel/end']);
 	});
 });
 
-describe('fetchTitle() status codes', () => {
+describe('fetchPage() status codes', () => {
 	it('throws a NonRetryableError for a 4xx page', async () => {
 		mockFetch('pass', { 'https://example.com/gone': { status: 404, body: 'not found' } });
 
-		const error = await rejection(fetchTitle('https://example.com/gone'));
+		const error = await rejection(titleOf('https://example.com/gone'));
 
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message).toContain('404');
@@ -233,7 +237,7 @@ describe('fetchTitle() status codes', () => {
 	it('throws a normal (retryable) Error for a 5xx page', async () => {
 		mockFetch('pass', { 'https://example.com/down': { status: 503, body: 'down' } });
 
-		const error = await rejection(fetchTitle('https://example.com/down'));
+		const error = await rejection(titleOf('https://example.com/down'));
 
 		expect(error).toBeInstanceOf(Error);
 		expect(error).not.toBeInstanceOf(NonRetryableError);
@@ -250,7 +254,7 @@ describe('page size cap', () => {
 		const { page, stats } = bigPage(600_000, 'Too far');
 		mockFetch('pass', { 'https://example.com/big-far': page });
 
-		expect(await fetchTitle('https://example.com/big-far')).toBeNull();
+		expect(await titleOf('https://example.com/big-far')).toBeNull();
 		expect(stats.pulls).toBeLessThanOrEqual(9);
 		expect(stats.cancelled).toBe(true);
 	});
@@ -259,7 +263,7 @@ describe('page size cap', () => {
 		const { page } = bigPage(100, 'Near the top');
 		mockFetch('pass', { 'https://example.com/big-near': page });
 
-		expect(await fetchTitle('https://example.com/big-near')).toBe('Near the top');
+		expect(await titleOf('https://example.com/big-near')).toBe('Near the top');
 	});
 
 	it('fetchPage returns no more than MAX_PAGE_BYTES of text from a 1 MB page', async () => {
@@ -278,4 +282,61 @@ describe('page size cap', () => {
 
 		expect(await fetchPage('https://example.com/small')).toBe('<html><head><title>Small</title></head><body>hi</body></html>');
 	});
+});
+
+describe('extractTitle()', () => {
+	it('returns the <title> text', () => {
+		expect(extractTitle('<html><head><title>Hello</title></head></html>')).toBe('Hello');
+	});
+
+	it('gives null for a page without a <title>', () => {
+		expect(extractTitle('<html><head></head><body><h1>No title</h1></body></html>')).toBeNull();
+		expect(extractTitle('')).toBeNull();
+	});
+
+	it('trims whitespace around the title', () => {
+		expect(extractTitle('<title>\n   Spaced out \t</title>')).toBe('Spaced out');
+	});
+
+	it('cuts a title longer than 200 characters to 200', () => {
+		expect(extractTitle(`<title>${'x'.repeat(300)}</title>`)).toBe('x'.repeat(200));
+	});
+
+	it('reads a <title> with attributes and in upper case', () => {
+		expect(extractTitle('<TITLE lang="en">Upper</TITLE>')).toBe('Upper');
+	});
+});
+
+describe('assertFetchable()', () => {
+	it('accepts a public https URL', () => {
+		expect(() => assertFetchable(new URL('https://example.com/page'))).not.toThrow();
+	});
+
+	it.each(['http://127.0.0.1/', 'http://localhost/', 'http://[::1]/', 'http://169.254.169.254/'])(
+		'refuses %s with NonRetryableError blocked_address',
+		(url) => {
+			let error: unknown;
+			try {
+				assertFetchable(new URL(url));
+			} catch (e) {
+				error = e;
+			}
+			expect(error).toBeInstanceOf(NonRetryableError);
+			expect((error as Error).message).toContain('blocked_address');
+		},
+	);
+
+	it.each(['ftp://example.com/file', 'file:///etc/passwd', 'javascript:alert(1)'])(
+		'refuses %s with NonRetryableError blocked_protocol',
+		(url) => {
+			let error: unknown;
+			try {
+				assertFetchable(new URL(url));
+			} catch (e) {
+				error = e;
+			}
+			expect(error).toBeInstanceOf(NonRetryableError);
+			expect((error as Error).message).toContain('blocked_protocol');
+		},
+	);
 });

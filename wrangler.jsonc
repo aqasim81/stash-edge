@@ -63,6 +63,13 @@
 		],
 	},
 	/**
+	 * Browser Run quick actions (screenshot, markdown) and Workers AI (`toMarkdown()` fallback, issue 7). Config only:
+	 * nothing is created remotely. R2 keeps the screenshots and page Markdown (private bucket, served by the Worker).
+	 */
+	"browser": { "binding": "BROWSER" },
+	"ai": { "binding": "AI" },
+	"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
+	/**
 	 * Service Bindings (communicate between multiple Workers)
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
 	 */
@@ -104,6 +111,9 @@
 					},
 				],
 			},
+			"browser": { "binding": "BROWSER" },
+			"ai": { "binding": "AI" },
+			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
 		},
 		/**
 		 * Staging: its own D1, queue, DLQ, Workflow and rate limiter counters. Deployed from main by CI; its consumer
@@ -139,6 +149,9 @@
 					},
 				],
 			},
+			"browser": { "binding": "BROWSER" },
+			"ai": { "binding": "AI" },
+			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
 			/**
 			 * Workers Previews, one per pull request (`wrangler preview --env staging --name pr-<n>`). Previews do not
 			 * inherit the environment's bindings; they use the staging resources and never consume the queue.
@@ -164,6 +177,8 @@
 				"queues": {
 					"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],
 				},
+				// Previews serve the screenshots the staging Workflow writes; they never run the Workflow, so no BROWSER or AI.
+				"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
 			},
 		},
 	},

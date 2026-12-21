@@ -98,8 +98,8 @@ export function isBlockedHost(hostname: string): boolean {
 	return v4 ? isBlockedIpv4(v4) : false;
 }
 
-/** Throws a NonRetryableError unless the URL is http(s) on a host that may be fetched. */
-function checkTarget(url: URL): void {
+/** Throws a NonRetryableError unless the URL is http(s) on a host that may be fetched (page fetches and Browser Run). */
+export function assertFetchable(url: URL): void {
 	if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new NonRetryableError(`blocked_protocol: ${url.protocol}`);
 	if (isBlockedHost(url.hostname)) throw new NonRetryableError(`blocked_address: ${url.hostname}`);
 }
@@ -143,7 +143,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<stri
 export async function fetchPage(url: string): Promise<string> {
 	let current = new URL(url);
 	for (let redirects = 0; ; redirects++) {
-		checkTarget(current);
+		assertFetchable(current);
 		const res = await fetch(current.href, { redirect: 'manual', headers: { 'user-agent': USER_AGENT } });
 		const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get('location') : null;
 		if (location) {
@@ -159,4 +159,17 @@ export async function fetchPage(url: string): Promise<string> {
 		}
 		return readCapped(res.body);
 	}
+}
+
+/** The most characters of a page title that are kept. */
+export const MAX_TITLE_CHARS = 200;
+
+/** Returns the page's `<title>` text, trimmed and at most MAX_TITLE_CHARS long, or null if there is none. */
+export function extractTitle(html: string): string | null {
+	return cleanTitle(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]);
+}
+
+/** Trims a title and cuts it to MAX_TITLE_CHARS; an empty or missing one gives null. */
+export function cleanTitle(title: string | null | undefined): string | null {
+	return title?.trim().slice(0, MAX_TITLE_CHARS) || null;
 }

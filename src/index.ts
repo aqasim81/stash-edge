@@ -1,3 +1,4 @@
+import { screenshotKey } from './browser-run';
 import { json, notFound, badRequest } from './http';
 import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { log } from './log';
@@ -21,7 +22,7 @@ type Link = {
 
 /** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
-	/** Routes `GET` and `POST /api/links`; anything else is a 404. */
+	/** Routes `GET` and `POST /api/links` and `GET /api/screenshots/:id`; anything else is a 404. */
 	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
 		const { pathname } = url;
@@ -29,6 +30,7 @@ export default {
 
 		if (method === 'GET' && pathname === '/api/links') return listLinks(env);
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env);
+		if (method === 'GET' && pathname.startsWith(SCREENSHOTS_PATH)) return serveScreenshot(env, pathname.slice(SCREENSHOTS_PATH.length));
 		return notFound();
 	},
 	/**
@@ -150,6 +152,33 @@ async function queueLink(env: Env, linkId: string, url: string): Promise<void> {
 		await markQueuedLinkFailed(env.DB, linkId, error);
 		log('error', 'queue_send_failed', { linkId, error });
 	}
+}
+
+/** Path prefix of `GET /api/screenshots/:id`. */
+const SCREENSHOTS_PATH = '/api/screenshots/';
+
+/** A link id: a UUID, as `crypto.randomUUID()` makes them. */
+const LINK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Serves a link's screenshot from the private R2 bucket. Only a UUID is turned into the fixed key, so no raw path
+ * reaches R2, and only for a link row that points to it (`done`), so the image of a link that failed (for example
+ * after a redirect to a blocked host) is never served. Anything else gives 404.
+ */
+async function serveScreenshot(env: Env, id: string): Promise<Response> {
+	if (!LINK_ID.test(id)) return notFound();
+	const key = screenshotKey(id);
+	const row = await env.DB.prepare('SELECT 1 FROM links WHERE id = ? AND screenshot_key = ?').bind(id, key).first();
+	if (!row) return notFound();
+	const object = await env.SCREENSHOTS.get(key);
+	if (!object) return notFound();
+
+	const headers = new Headers();
+	object.writeHttpMetadata(headers);
+	headers.set('etag', object.httpEtag);
+	headers.set('cache-control', 'private, max-age=3600');
+	headers.set('x-content-type-options', 'nosniff');
+	return new Response(object.body, { headers });
 }
 
 /** Returns the 50 newest links, newest first. */

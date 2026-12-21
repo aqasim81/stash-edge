@@ -12,6 +12,8 @@ type Producer = { binding: string; queue?: string };
 type Consumer = { queue: string; dead_letter_queue?: string; max_retries?: number; max_batch_size?: number; max_batch_timeout?: number };
 /** A Workflow binding entry. */
 type WorkflowEntry = { binding: string; name?: string; class_name?: string };
+/** An R2 bucket binding entry. */
+type R2Entry = { binding: string; bucket_name?: string };
 /** A rate limiter binding entry. */
 type RateLimitEntry = { name: string; namespace_id?: string; simple?: unknown };
 
@@ -21,6 +23,9 @@ type Bindings = {
 	queues?: { producers?: Producer[]; consumers?: Consumer[] };
 	workflows?: WorkflowEntry[];
 	ratelimits?: RateLimitEntry[];
+	r2_buckets?: R2Entry[];
+	browser?: { binding?: string };
+	ai?: { binding?: string };
 };
 
 /** An environment: its own Worker name, bindings and (staging only) a previews block. */
@@ -33,7 +38,7 @@ type WranglerConfig = Bindings & { name?: string; env?: { production?: Environme
 const PROD_DB_ID = '596503a5-2c20-4867-a2e3-7afa6a5982ee';
 
 /** Every production id or name; none may appear as a value in a staging previews block. */
-const PROD_VALUES = [PROD_DB_ID, 'my-stash', 'stash-links', 'stash-links-dlq', 'process-link', '1001', 'stash-edge'];
+const PROD_VALUES = [PROD_DB_ID, 'my-stash', 'stash-links', 'stash-links-dlq', 'process-link', '1001', 'stash-edge', 'stash-screenshots'];
 
 const config = parseJsonc<WranglerConfig>(wranglerText);
 const production = config.env?.production;
@@ -224,5 +229,45 @@ describe('package.json: a hand deploy goes to production', () => {
 	it('scripts.deploy is wrangler deploy --env production', () => {
 		const pkg = JSON.parse(packageText) as { scripts?: Record<string, string> };
 		expect(pkg.scripts?.deploy).toBe('wrangler deploy --env production');
+	});
+});
+
+/** Returns the R2 bucket bound as `SCREENSHOTS`. */
+function screenshots(b: Bindings | undefined): R2Entry | undefined {
+	return b?.r2_buckets?.find((r) => r.binding === 'SCREENSHOTS');
+}
+
+describe('wrangler.jsonc: SCREENSHOTS (R2), BROWSER (Browser Run) and AI (Workers AI) bindings', () => {
+	const previews = staging?.previews;
+
+	it('the top level binds SCREENSHOTS to stash-screenshots, BROWSER and AI', () => {
+		expect(screenshots(config)?.bucket_name).toBe('stash-screenshots');
+		expect(config.browser?.binding).toBe('BROWSER');
+		expect(config.ai?.binding).toBe('AI');
+	});
+
+	it('production binds SCREENSHOTS to stash-screenshots, BROWSER and AI', () => {
+		expect(screenshots(production)?.bucket_name).toBe('stash-screenshots');
+		expect(production?.browser?.binding).toBe('BROWSER');
+		expect(production?.ai?.binding).toBe('AI');
+	});
+
+	it("production's r2_buckets, browser and ai equal the top level", () => {
+		expect(production?.r2_buckets).toBeDefined();
+		expect(production?.r2_buckets).toEqual(config.r2_buckets);
+		expect(production?.browser).toEqual(config.browser);
+		expect(production?.ai).toEqual(config.ai);
+	});
+
+	it('staging binds SCREENSHOTS to stash-screenshots-staging, BROWSER and AI', () => {
+		expect(screenshots(staging)?.bucket_name).toBe('stash-screenshots-staging');
+		expect(staging?.browser?.binding).toBe('BROWSER');
+		expect(staging?.ai?.binding).toBe('AI');
+	});
+
+	it('previews bind SCREENSHOTS to stash-screenshots-staging and neither BROWSER nor AI (they never run the Workflow)', () => {
+		expect(screenshots(previews)?.bucket_name).toBe('stash-screenshots-staging');
+		expect(previews?.browser).toBeUndefined();
+		expect(previews?.ai).toBeUndefined();
 	});
 });
