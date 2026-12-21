@@ -1,6 +1,7 @@
 import { pageText, type PageText } from './browser-run';
 import { extractTitle, fetchPage } from './fetch-page';
-import { FALLBACK_MODEL, MAX_SENTENCES, SUMMARY_MODEL, type SummaryModel } from './summary';
+import { assertPublicHost } from './resolve-host';
+import { answerText, FALLBACK_MODEL, firstSentences, MAX_SENTENCES, SUMMARY_MODEL, type SummaryModel } from './summary';
 
 /** The share of summaries that must pass all checks (PRD 6.8). */
 export const TARGET_PASS_RATE = 0.9;
@@ -8,12 +9,19 @@ export const TARGET_PASS_RATE = 0.9;
 /** A sample page from `docs/CHECKLIST.md`: its URL and its expected title. */
 export type Sample = { url: string; title: string };
 
-/** The checks of one summary; `keyword` is the title keyword that matched, `note` explains a title without keywords. */
+/**
+ * The checks of one summary; `keyword` is the title keyword that matched, `note` explains a title without keywords.
+ * `answerSentences`, `answerMaxThreeSentences` and `cut` check the model's answer before `cleanSummary` cuts it; they
+ * are reported but not part of `pass`.
+ */
 export type SummaryCheck = {
 	notEmpty: boolean;
 	maxThreeSentences: boolean;
 	sharesKeyword: boolean;
 	sentences: number;
+	answerSentences: number;
+	answerMaxThreeSentences: boolean;
+	cut: boolean;
 	keyword: string | null;
 	pass: boolean;
 	note?: string;
@@ -34,19 +42,27 @@ export type UnreadableResult = Sample & { status: 'unreadable'; reason: string }
 /** The result of one sample. */
 export type EvalResult = EvaluatedResult | UnreadableResult;
 
+/** A model's raw answer and the summary the app keeps from it (`summaryAnswer` in `src/summary.ts`). */
+export type ModelAnswer = { answer: string | null; summary: string | null };
+
 /** What `evaluateSamples` needs: a page reader and the summary step for one model. */
 export type EvalDeps = {
 	readPage: (url: string) => Promise<PageText>;
-	summarise: (model: SummaryModel, linkId: string, page: PageText) => Promise<string | null>;
+	summarise: (model: SummaryModel, linkId: string, page: PageText) => Promise<ModelAnswer>;
 };
 
-/** Pass rates (0..1) over evaluated samples only, and whether all checks together meet the target. */
+/**
+ * Pass rates (0..1) over evaluated samples only, and whether all checks together meet the target.
+ * `answerMaxThreeSentences` is report-only (not in `all`); `cut` is a count of answers cut to three sentences.
+ */
 export type PassRates = {
 	evaluated: number;
 	unreadable: number;
 	notEmpty: number;
 	maxThreeSentences: number;
 	sharesKeyword: number;
+	answerMaxThreeSentences: number;
+	cut: number;
 	all: number;
 	meetsTarget: boolean;
 };
@@ -122,13 +138,32 @@ export function sentenceCount(text: string): number {
 		.filter((part) => part !== '').length;
 }
 
-/** Checks a summary: not empty, at most three sentences, shares a keyword with the title. */
-export function checkSummary(summary: string | null, title: string): SummaryCheck {
+/**
+ * The answer checks: sentences in the model's answer without reasoning and Markdown markers (0 for none), at most
+ * three of them (no answer fails), and `cut` when the app's three-sentence cut (`firstSentences`) dropped text from
+ * it (the 600-character cut alone does not count).
+ */
+function checkAnswer(answer: string | null | undefined): Pick<SummaryCheck, 'answerSentences' | 'answerMaxThreeSentences' | 'cut'> {
+	const text = answer ? answerText(answer) : '';
+	const answerSentences = sentenceCount(text);
+	return {
+		answerSentences,
+		answerMaxThreeSentences: answerSentences >= 1 && answerSentences <= MAX_SENTENCES,
+		cut: firstSentences(text) !== text,
+	};
+}
+
+/**
+ * Checks a summary: not empty, at most three sentences, shares a keyword with the title; `pass` needs all three.
+ * The model's `answer` before the cut is checked as well, for the report only (`checkAnswer`).
+ */
+export function checkSummary(summary: string | null, title: string, answer?: string | null): SummaryCheck {
 	const keywords = titleKeywords(title);
 	const note = keywords.length === 0 ? { note: 'no keyword in title' } : {};
 	const text = summary?.trim() ?? '';
 	if (text === '') {
-		return { notEmpty: false, maxThreeSentences: false, sharesKeyword: false, sentences: 0, keyword: null, pass: false, ...note };
+		const empty = { notEmpty: false, maxThreeSentences: false, sharesKeyword: false, sentences: 0, keyword: null, pass: false };
+		return { ...empty, ...checkAnswer(answer), ...note };
 	}
 	const sentences = sentenceCount(text);
 	const summaryStems = new Set(words(text).map(stem));
@@ -136,7 +171,8 @@ export function checkSummary(summary: string | null, title: string): SummaryChec
 	// PRD 6.8's "three": the app's limit, pinned to 3 by test/summary.test.ts; the count above is the eval's own.
 	const maxThreeSentences = sentences <= MAX_SENTENCES;
 	const sharesKeyword = keyword !== null;
-	return { notEmpty: true, maxThreeSentences, sharesKeyword, sentences, keyword, pass: maxThreeSentences && sharesKeyword, ...note };
+	const pass = maxThreeSentences && sharesKeyword;
+	return { notEmpty: true, maxThreeSentences, sharesKeyword, sentences, ...checkAnswer(answer), keyword, pass, ...note };
 }
 
 /**
@@ -154,6 +190,28 @@ export function escapeCell(text: string): string {
 		.replace(/\r?\n/g, ' ');
 }
 
+/** U+200B, the zero-width space that breaks a GFM autolink trigger without a visible change. */
+const ZWSP = '\u200B';
+
+/**
+ * Breaks every GFM autolink trigger with U+200B (cmark-gfm's `autolink.c`): `://` (any scheme), `www.` (any case) and
+ * `@` (emails, `mailto:`/`xmpp:` links and github.com's `@name` mentions). A backslash would not stop the `@` trigger.
+ */
+export function noAutolink(text: string): string {
+	return text
+		.replaceAll('://', `:${ZWSP}//`)
+		.replace(/(www)\./gi, `$1${ZWSP}.`)
+		.replaceAll('@', `${ZWSP}@${ZWSP}`);
+}
+
+/**
+ * Page-derived text for the report (title, keyword, summary, error, reason): `&` as `&amp;` first, so no entity
+ * decodes to a trigger (`&#64;`), then `escapeCell`, then `noAutolink`, so it renders as text without live links.
+ */
+export function escapePageText(text: string): string {
+	return noAutolink(escapeCell(text.replaceAll('&', '&amp;')));
+}
+
 /** Stops the run at once with `no_ai_gateway` when no gateway is set, instead of reporting 0% for every sample. */
 export function assertGateway(id: string | undefined): asserts id is string {
 	if (!id) throw new Error('no_ai_gateway');
@@ -163,9 +221,13 @@ export function assertGateway(id: string | undefined): asserts id is string {
  * Reads a sample page like the Workflow's fallback path (`convertPage` in `src/page-fallback.ts`), without R2: the
  * eval keeps nothing. `fetchPage` (SSRF check on every hop, 512 KB cap), `toMarkdown()`, then `pageText()`. A
  * conversion error throws `to_markdown_failed: <error>`, the same text as `convertPage`.
+ *
+ * Every hop's host is resolved with DoH (`assertPublicHost`) before it is fetched, since Node, unlike a deployed
+ * Worker, reaches private addresses: such a name throws `blocked_address: <host> resolves to <address>`. Limit: time
+ * of check only; Node looks the name up again for the fetch (DNS rebinding).
  */
 export async function readSamplePage(ai: Ai, url: string): Promise<PageText> {
-	const { html } = await fetchPage(url);
+	const { html } = await fetchPage(url, assertPublicHost);
 	const converted = await ai.toMarkdown({ name: 'page.html', blob: new Blob([html], { type: 'text/html' }) });
 	if (converted.format === 'error') throw new Error(`to_markdown_failed: ${converted.error}`);
 	return pageText(converted.data, extractTitle(html));
@@ -174,22 +236,26 @@ export async function readSamplePage(ai: Ai, url: string): Promise<PageText> {
 /** The message of a thrown value. */
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Summarises one page like the Workflow: the main model, then the fallback on an error or an empty answer. */
+/**
+ * Summarises one page like the Workflow: the main model, then the fallback on an error or an empty summary. Keeps the
+ * answer of the model whose summary is used; none when both failed.
+ */
 async function summariseWithFallback(
 	summarise: EvalDeps['summarise'],
 	linkId: string,
 	page: PageText,
-): Promise<{ summary: string | null; model: string | null; error?: string }> {
+): Promise<ModelAnswer & { model: string | null; error?: string }> {
 	let error: string | undefined;
 	for (const model of [SUMMARY_MODEL, FALLBACK_MODEL] as const) {
 		try {
-			const summary = await summarise(model, linkId, page);
-			if (summary !== null) return { summary, model };
+			const { answer, summary } = await summarise(model, linkId, page);
+			if (summary !== null) return { answer, summary, model };
 		} catch (e) {
 			error = messageOf(e);
 		}
 	}
-	return error === undefined ? { summary: null, model: null } : { summary: null, model: null, error };
+	const none = { answer: null, summary: null, model: null };
+	return error === undefined ? none : { ...none, error };
 }
 
 /** Reads, summarises and checks one sample; a page that cannot be read gives an `unreadable` result. */
@@ -201,8 +267,8 @@ async function evaluateSample(sample: Sample, linkId: string, deps: EvalDeps): P
 		return { ...sample, status: 'unreadable', reason: messageOf(e) };
 	}
 	const title = page.title ?? sample.title;
-	const answer = await summariseWithFallback(deps.summarise, linkId, page);
-	return { url: sample.url, title, status: 'evaluated', ...answer, check: checkSummary(answer.summary, title) };
+	const { answer, ...result } = await summariseWithFallback(deps.summarise, linkId, page);
+	return { url: sample.url, title, status: 'evaluated', ...result, check: checkSummary(result.summary, title, answer) };
 }
 
 /** Evaluates the samples one at a time (no burst against the gateway's rate limit), linkId `eval-<n>`. */
@@ -234,6 +300,8 @@ export function passRates(results: EvalResult[]): PassRates {
 		notEmpty: rate(evaluated, (check) => check.notEmpty),
 		maxThreeSentences: rate(evaluated, (check) => check.maxThreeSentences),
 		sharesKeyword: rate(evaluated, (check) => check.sharesKeyword),
+		answerMaxThreeSentences: rate(evaluated, (check) => check.answerMaxThreeSentences),
+		cut: evaluated.filter((result) => result.check.cut).length,
 		all,
 		meetsTarget: evaluated.length > 0 && all >= TARGET_PASS_RATE - 1e-9,
 	};
@@ -242,18 +310,19 @@ export function passRates(results: EvalResult[]): PassRates {
 /** A rate as a whole percent. */
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
-/** The table row of one evaluated sample; page-derived text is escaped. */
+/** The table row of one evaluated sample; page-derived text is escaped and holds no live link (the URL keeps its link). */
 function sampleRow(result: EvaluatedResult): string {
 	const { check } = result;
 	const summary = result.summary ?? (result.error ? `(no summary: ${result.error})` : '(no summary)');
 	return `| ${[
 		escapeCell(result.url),
-		escapeCell(result.title),
+		escapePageText(result.title),
 		result.model ?? 'none',
 		String(check.sentences),
-		escapeCell(check.keyword ?? check.note ?? 'none'),
+		String(check.answerSentences),
+		escapePageText(check.keyword ?? check.note ?? 'none'),
 		check.pass ? 'pass' : 'fail',
-		escapeCell(summary),
+		escapePageText(summary),
 	].join(' | ')} |`;
 }
 
@@ -277,6 +346,9 @@ export function evalReport(results: EvalResult[], meta: { date: Date; gateway: s
 		`| At most three sentences | ${percent(rates.maxThreeSentences)} |`,
 		`| Shares a title keyword | ${percent(rates.sharesKeyword)} |`,
 		`| All checks | ${percent(rates.all)} |`,
+		`| Model answer at most three sentences (before the cut; not in "All checks") | ${percent(rates.answerMaxThreeSentences)} |`,
+		'',
+		`Answers cut to three sentences: ${rates.cut} of ${rates.evaluated}.`,
 		'',
 		`Target: ${percent(TARGET_PASS_RATE)} of summaries pass all checks`,
 		'',
@@ -284,19 +356,23 @@ export function evalReport(results: EvalResult[], meta: { date: Date; gateway: s
 		'',
 		'## Samples',
 		'',
-		'| URL | Title | Model | Sentences | Keyword | Result | Summary |',
-		'| --- | --- | --- | --- | --- | --- | --- |',
+		'| URL | Title | Model | Sentences | Answer sentences | Keyword | Result | Summary |',
+		'| --- | --- | --- | --- | --- | --- | --- | --- |',
 		...evaluated.map(sampleRow),
 		'',
 		'## Unreadable pages',
 		'',
 		...(unreadable.length === 0
 			? ['None.']
-			: unreadable.map((result) => `- ${escapeCell(result.url)} (${escapeCell(result.title)}): ${escapeCell(result.reason)}`)),
+			: unreadable.map((result) => `- ${escapeCell(result.url)} (${escapePageText(result.title)}): ${escapePageText(result.reason)}`)),
 		'',
 		'## Notes',
 		'',
 		'AI Gateway caches identical requests for a day, so a re-run within a day may show cached answers.',
+		'The app keeps at most three sentences of an answer (`cleanSummary`), so "At most three sentences" checks the',
+		"app's limit; the model-answer row and the `Answer sentences` column check the model itself. The answer is the",
+		'model\'s text without `<think>` blocks and Markdown markers, not byte for byte; "cut" counts only the',
+		'three-sentence cut, not the 600-character cut. A sample without an answer counts as a fail in the answer row.',
 		'To run it again: `npx wrangler login`, then `npm run eval`.',
 		'',
 	].join('\n');

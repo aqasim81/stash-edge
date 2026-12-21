@@ -68,7 +68,7 @@ function plainText(text: string): string {
 }
 
 /** Keeps the first `MAX_SENTENCES` sentences; a sentence ends at `.`, `!` or `?` followed by whitespace or the end. */
-function firstSentences(text: string): string {
+export function firstSentences(text: string): string {
 	const ends = [...text.matchAll(/[.!?]+(?=\s|$)/g)];
 	if (ends.length <= MAX_SENTENCES) return text;
 	const last = ends[MAX_SENTENCES - 1];
@@ -83,10 +83,15 @@ function cutToLength(text: string): string {
 	return `${(space > 0 ? head.slice(0, space) : head).trimEnd()}…`;
 }
 
+/** A model answer as the app would show it before the sentence and length cut: no reasoning, no Markdown markers. */
+export function answerText(raw: string): string {
+	return plainText(dropReasoning(raw));
+}
+
 /** A model answer as a short plain-text summary (at most three sentences and 600 characters); `null` when empty. */
 export function cleanSummary(raw: string | null): string | null {
 	if (raw === null) return null;
-	const text = cutToLength(firstSentences(plainText(dropReasoning(raw))));
+	const text = cutToLength(firstSentences(answerText(raw)));
 	return text === '' ? null : text;
 }
 
@@ -129,13 +134,20 @@ function runModel(ai: Ai, model: SummaryModel, messages: ChatMessage[], options:
 }
 
 /**
- * Asks `model` for a summary of the page through AI Gateway `gatewayId` (metadata `linkId`) and returns the cleaned
- * text, or `null` for an empty answer. Logs `summary_saved` or `summary_empty`; errors from the binding are thrown,
- * a permanent one (`isPermanentAiError`) as a `NonRetryableError` with the same message, so the step does not retry.
- * Throws `no_ai_gateway` (a `NonRetryableError`: a missing setting does not get better with retries) without calling
- * the model when `gatewayId` is empty, so no call bypasses the gateway.
+ * Asks `model` for a summary of the page through AI Gateway `gatewayId` (metadata `linkId`) and returns the model's
+ * raw text as `answer` (`null` for an unknown shape) and the cleaned text as `summary` (`null` when empty). Logs
+ * `summary_saved` or `summary_empty`; errors from the binding are thrown, a permanent one (`isPermanentAiError`) as a
+ * `NonRetryableError` with the same message, so the step does not retry. Throws `no_ai_gateway` (a
+ * `NonRetryableError`: a missing setting does not get better with retries) without calling the model when
+ * `gatewayId` is empty, so no call bypasses the gateway.
  */
-export async function summarise(ai: Ai, model: SummaryModel, gatewayId: string, linkId: string, page: PageText): Promise<string | null> {
+export async function summaryAnswer(
+	ai: Ai,
+	model: SummaryModel,
+	gatewayId: string,
+	linkId: string,
+	page: PageText,
+): Promise<{ answer: string | null; summary: string | null }> {
 	if (!gatewayId) throw new NonRetryableError('no_ai_gateway');
 	let result: unknown;
 	try {
@@ -145,8 +157,14 @@ export async function summarise(ai: Ai, model: SummaryModel, gatewayId: string, 
 		if (isPermanentAiError(message)) throw new NonRetryableError(message);
 		throw error;
 	}
-	const summary = cleanSummary(responseText(result));
+	const answer = responseText(result);
+	const summary = cleanSummary(answer);
 	if (summary === null) log('warn', 'summary_empty', { linkId, model });
 	else log('info', 'summary_saved', { linkId, model, chars: summary.length });
-	return summary;
+	return { answer, summary };
+}
+
+/** The cleaned summary of `summaryAnswer` (what the Workflow stores), or `null` for an empty answer. */
+export async function summarise(ai: Ai, model: SummaryModel, gatewayId: string, linkId: string, page: PageText): Promise<string | null> {
+	return (await summaryAnswer(ai, model, gatewayId, linkId, page)).summary;
 }

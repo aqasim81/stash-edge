@@ -20,6 +20,13 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+/** What #48 adds to `src/summary.ts`, typed here so this file loads and lints before it exists. */
+type PlannedAnswer = {
+	answerText: (raw: string) => string;
+	summaryAnswer: (...args: Parameters<typeof summarise>) => Promise<{ answer: string | null; summary: string | null }>;
+};
+const { answerText, summaryAnswer } = summaryModule as unknown as typeof summaryModule & PlannedAnswer;
+
 /** A chat message as sent to the model. */
 type Message = { role: string; content: string };
 
@@ -569,5 +576,152 @@ describe('guardrailsCode(message): only the documented gateway block messages ma
 	it('a D1 or Vectorize error with 2016 and blocked is not a permanent error (the Workflow may retry it)', () => {
 		expect(isPermanentAiError('D1_ERROR: 2016 rows blocked by constraint')).toBe(false);
 		expect(isPermanentAiError('VECTOR_QUERY_ERROR (code = 2016): request blocked')).toBe(false);
+	});
+});
+
+describe('answerText(raw): the model answer as the app would show it, before the cut (#48)', () => {
+	it('drops a <think> block and Markdown markers but keeps all five sentences', () => {
+		const raw = '<think>Plan the answer. Keep it short.</think>\n## Caching\n- **One.** Two.\n* Three.\n1. Four. Five.';
+
+		expect(answerText(raw)).toBe('Caching One. Two. Three. Four. Five.');
+	});
+
+	it('keeps text past 600 characters (no length cut)', () => {
+		const raw = 'word '.repeat(400).trim();
+
+		expect(answerText(raw)).toBe(raw);
+	});
+
+	it('gives an empty string for an answer that is only reasoning', () => {
+		expect(answerText('<think>Thinking only.</think>   ')).toBe('');
+	});
+
+	it.each([
+		'The page explains caching.',
+		'One. Two. Three.',
+		'## Summary\n- **Fast** pages.\n* Small images.',
+		'Reasoning here.</think>The page explains caching.',
+	])('cleanSummary(%j) equals answerText for a short answer of at most three sentences', (raw) => {
+		expect(cleanSummary(raw)).toBe(answerText(raw));
+	});
+
+	it('cleanSummary keeps the first three sentences of answerText for a longer answer', () => {
+		const raw = '## Title\nOne. Two. Three. Four. Five.';
+
+		expect(answerText(raw)).toBe('Title One. Two. Three. Four. Five.');
+		expect(cleanSummary(raw)).toBe('Title One. Two. Three.');
+	});
+});
+
+describe('summaryAnswer(): the raw model answer and the cleaned summary (#48)', () => {
+	it('returns the raw text as answer and the cleaned text as summary, through the same gateway call as summarise', async () => {
+		spyOnConsole();
+		const raw = '<think>Hmm.</think>## Caching\nOne. Two. Three. Four. Five.';
+		const { ai, run } = aiAnswering({ answer: choices(raw) });
+
+		const out = await summaryAnswer(ai, SUMMARY_MODEL, 'stash', 'link-answer-1', PAGE);
+
+		expect(out).toEqual({ answer: raw, summary: 'Caching One. Two. Three.' });
+		expect(run).toHaveBeenCalledTimes(1);
+		const call = runCall(run);
+		expect(call.model).toBe(SUMMARY_MODEL);
+		expect(call.options.gateway).toEqual({ id: 'stash', metadata: { linkId: 'link-answer-1' } });
+		expect(call.inputs.max_completion_tokens).toBe(1024);
+	});
+
+	it('sends the same request as summarise for the same page', async () => {
+		spyOnConsole();
+		const first = aiAnswering({ answer: { response: 'A fallback summary.' } });
+		const second = aiAnswering({ answer: { response: 'A fallback summary.' } });
+
+		await summaryAnswer(first.ai, FALLBACK_MODEL, 'stash-staging', 'link-same', PAGE);
+		await summarise(second.ai, FALLBACK_MODEL, 'stash-staging', 'link-same', PAGE);
+
+		expect(first.run.mock.calls[0]).toEqual(second.run.mock.calls[0]);
+	});
+
+	it('reads the granite { response } shape with the fallback model', async () => {
+		spyOnConsole();
+		const { ai } = aiAnswering({ answer: { response: 'A fallback summary.' } });
+
+		expect(await summaryAnswer(ai, FALLBACK_MODEL, 'stash', 'link-answer-2', PAGE)).toEqual({
+			answer: 'A fallback summary.',
+			summary: 'A fallback summary.',
+		});
+	});
+
+	it('logs summary_saved with linkId, model and the summary length (never the page text)', async () => {
+		const spies = spyOnConsole();
+		const { ai } = aiAnswering({ answer: choices('One. Two. Three. Four.') });
+
+		const out = await summaryAnswer(ai, SUMMARY_MODEL, 'stash', 'link-answer-3', PAGE);
+
+		const saved = allLoggedLines(spies).filter((l) => l.event === 'summary_saved');
+		expect(saved).toHaveLength(1);
+		expect(saved[0]).toMatchObject({ linkId: 'link-answer-3', model: SUMMARY_MODEL, chars: out.summary?.length });
+		expect(consoleText(spies).join('\n')).not.toContain(PAGE.text);
+	});
+
+	it('gives summary null and logs summary_empty for a reasoning-only answer, keeping the raw answer', async () => {
+		const spies = spyOnConsole();
+		const { ai } = aiAnswering({ answer: choices('<think>only reasoning') });
+
+		const out = await summaryAnswer(ai, SUMMARY_MODEL, 'stash', 'link-answer-4', PAGE);
+
+		expect(out).toEqual({ answer: '<think>only reasoning', summary: null });
+		const lines = allLoggedLines(spies);
+		expect(lines.filter((l) => l.event === 'summary_empty')).toHaveLength(1);
+		expect(lines.some((l) => l.event === 'summary_saved')).toBe(false);
+	});
+
+	it('gives answer null and summary null for an unknown answer shape', async () => {
+		spyOnConsole();
+		const { ai } = aiAnswering({ answer: { result: 'Hello.' } });
+
+		expect(await summaryAnswer(ai, SUMMARY_MODEL, 'stash', 'link-answer-5', PAGE)).toEqual({ answer: null, summary: null });
+	});
+
+	it('rejects with no_ai_gateway (NonRetryableError) and never calls the model when the gateway id is empty', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		const error: unknown = await summaryAnswer(ai, SUMMARY_MODEL, '', 'link-answer-6', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe('no_ai_gateway');
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	it('wraps a permanent error as a NonRetryableError and rethrows a retryable one unchanged', async () => {
+		spyOnConsole();
+		const permanent = 'AiGatewayError: 5028: @cf/x was deprecated on 2026-11-05';
+		const retryable = new Error('AiGatewayError: 3040: Capacity temporarily exceeded, please try again');
+
+		const first: unknown = await summaryAnswer(aiAnswering({ throws: new Error(permanent) }).ai, SUMMARY_MODEL, 'stash', 'l', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+		const second: unknown = await summaryAnswer(aiAnswering({ throws: retryable }).ai, SUMMARY_MODEL, 'stash', 'l', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(first).toBeInstanceOf(NonRetryableError);
+		expect((first as Error).message).toBe(permanent);
+		expect(second).toBe(retryable);
+	});
+});
+
+describe('summarise() still returns only the summary (#48)', () => {
+	it('returns the cleaned string, not an { answer, summary } object', async () => {
+		spyOnConsole();
+		const { ai } = aiAnswering({ answer: choices('<think>Hmm.</think>One. Two. Three. Four.') });
+
+		const out = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-only-summary', PAGE);
+
+		expect(out).toBe('One. Two. Three.');
 	});
 });
