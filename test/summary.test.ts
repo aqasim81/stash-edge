@@ -1,7 +1,10 @@
+import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import summarySource from '../src/summary.ts?raw';
 import {
 	cleanSummary,
 	FALLBACK_MODEL,
+	isPermanentAiError,
 	MAX_INPUT_CHARS,
 	MAX_SENTENCES,
 	MAX_SUMMARY_CHARS,
@@ -318,10 +321,117 @@ describe('summarise(): result and logs', () => {
 
 	it('rethrows a binding error unchanged (the Workflow step retries it, then falls back)', async () => {
 		spyOnConsole();
-		const error = new Error('AiGatewayError: 3036: daily neurons used up');
+		const error = new Error('AiGatewayError: 3040: out of capacity');
 		const { ai, run } = aiAnswering({ throws: error });
 
 		await expect(summarise(ai, SUMMARY_MODEL, 'stash', 'link-error-1', PAGE)).rejects.toBe(error);
 		expect(run).toHaveBeenCalledTimes(1);
+	});
+});
+
+/** Permanent Workers AI errors (#32): a gone model (5028), a Paid-only model (5035), used-up daily neurons (3036). */
+const PERMANENT_MESSAGES: [label: string, message: string][] = [
+	['5028 (model deprecated)', 'AiGatewayError: 5028: @cf/x was deprecated on 2026-11-05'],
+	['5035 (Workers Paid only)', 'AiGatewayError: 5035: Model requires Workers Paid plan'],
+	['3036 (daily neurons used up)', 'AiGatewayError: 3036: You have used up your daily free allocation of 10,000 neurons'],
+	['the 3036 text without a code', 'InferenceUpstreamError: You have used up your daily free allocation of 10,000 neurons'],
+];
+
+/** Errors that can pass (capacity, a gateway rate limit, a timeout): the step keeps retrying them. */
+const RETRYABLE_MESSAGES: [label: string, message: string][] = [
+	['3040 (capacity)', 'AiGatewayError: 3040: Capacity temporarily exceeded, please try again'],
+	['a gateway 429', '429 Too Many Requests'],
+	['3007 (timeout)', 'AiGatewayError: 3007: Request timeout'],
+];
+
+describe('summarise(): permanent errors are not retried (#32)', () => {
+	it.each(PERMANENT_MESSAGES)('rejects with a NonRetryableError that keeps the original message for %s', async (_label, text) => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ throws: new Error(text) });
+
+		const error: unknown = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-permanent-1', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe(text);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
+	it('wraps a permanent error from the fallback model too', async () => {
+		spyOnConsole();
+		const text = 'AiGatewayError: 5028: @cf/ibm-granite/granite-4.0-h-micro was deprecated on 2026-11-05';
+		const { ai } = aiAnswering({ throws: new Error(text) });
+
+		const error: unknown = await summarise(ai, FALLBACK_MODEL, 'stash', 'link-permanent-2', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe(text);
+	});
+
+	it.each(RETRYABLE_MESSAGES)('rethrows %s as the same error object, not a NonRetryableError', async (_label, text) => {
+		spyOnConsole();
+		const original = new Error(text);
+		const { ai } = aiAnswering({ throws: original });
+
+		const error: unknown = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-retryable-1', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBe(original);
+		expect(error).not.toBeInstanceOf(NonRetryableError);
+	});
+
+	it('keeps no_ai_gateway a plain Error (not a NonRetryableError)', async () => {
+		spyOnConsole();
+		const { ai } = aiAnswering({ answer: choices('Text.') });
+
+		const error: unknown = await summarise(ai, SUMMARY_MODEL, '', 'link-no-gateway-2', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(Error);
+		expect(error).not.toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe('no_ai_gateway');
+	});
+});
+
+describe('isPermanentAiError(message) (#32)', () => {
+	it.each([
+		...PERMANENT_MESSAGES,
+		['the bare code 3036', '3036'],
+		['the bare code 5028', '5028'],
+		['the bare code 5035', '5035'],
+		['the 5028 text without a code', '@cf/x was deprecated on 2026-11-05'],
+		['the 5035 text without a code', 'Model requires Workers Paid plan'],
+	])('is true for %s', (_label, text) => {
+		expect(isPermanentAiError(text)).toBe(true);
+	});
+
+	it.each([
+		...RETRYABLE_MESSAGES,
+		['the bare code 3040', '3040'],
+		['a bare 429', '429'],
+		['13036 (not the whole number 3036)', '13036'],
+		['50280 (not the whole number 5028)', '50280'],
+		['an empty message', ''],
+	])('is false for %s', (_label, text) => {
+		expect(isPermanentAiError(text)).toBe(false);
+	});
+});
+
+describe('src/summary.ts: two typed model calls, no cast on the inputs (#32)', () => {
+	it.each(['as never', 'as any', 'as unknown'])('contains no "%s"', (cast) => {
+		expect(summarySource).not.toContain(cast);
+	});
+
+	it.each(['ai.run(SUMMARY_MODEL', 'ai.run(FALLBACK_MODEL'])('contains a literal call "%s"', (call) => {
+		expect(summarySource).toContain(call);
 	});
 });

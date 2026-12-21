@@ -670,8 +670,8 @@ describe('ProcessLink Workflow: an empty or failed summary does not fail the lin
 		const id = 'workflow-summary-failed-1';
 
 		await using _instance = await runLink(id, 'https://example.com/workflow-summary-failed', {
-			summarise: { error: new Error('AiGatewayError: 3036: daily neurons used up') },
-			summariseFallback: { error: new Error('AiGatewayError: 3036: fallback neurons used up') },
+			summarise: { error: new NonRetryableError('AiGatewayError: 3036: daily neurons used up') },
+			summariseFallback: { error: new NonRetryableError('AiGatewayError: 3036: fallback neurons used up') },
 		});
 
 		const link = await getLink(id);
@@ -686,6 +686,70 @@ describe('ProcessLink Workflow: an empty or failed summary does not fail the lin
 		expect(failed[0].error).toEqual(expect.stringContaining('fallback neurons used up'));
 		expect(allLoggedLines(spies).some((line) => line.event === 'link_failed')).toBe(false);
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it.each([
+		['5028', 'AiGatewayError: 5028: @cf/google/gemma-4-26b-a4b-it was deprecated on 2026-11-05'],
+		['5035', 'AiGatewayError: 5035: Model requires Workers Paid plan'],
+	])(
+		'runs summarise (fallback) after a permanent %s error (NonRetryableError) and ends done with its text (#32)',
+		async (code, message) => {
+			const fetchSpy = mockSiteverify(true);
+			const spies = spyOnConsole();
+			const id = `workflow-summary-permanent-${code}`;
+
+			await using instance = await runLink(id, `https://example.com/${id}`, {
+				summarise: { error: new NonRetryableError(message) },
+				summariseFallback: { result: { summary: 'Fallback text.' } },
+			});
+
+			expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: 'Fallback text.' });
+			const link = await getLink(id);
+			expect(link?.status).toBe('done');
+			expect(link?.summary).toBe('Fallback text.');
+			expect(link?.error).toBeNull();
+			const lines = allLoggedLines(spies);
+			const fallback = lines.filter((line) => line.event === 'summary_fallback');
+			expect(fallback.length).toBeGreaterThan(0);
+			expect(fallback[0].linkId).toBe(id);
+			expect(fallback[0].reason).toEqual(expect.stringContaining(code));
+			expect(lines.some((line) => line.event === 'summary_failed')).toBe(false);
+			expectOnlySiteverify(fetchSpy, 0);
+		},
+	);
+
+	it("logs summary_fallback with the linkId, reason 'summary_empty' and the gateway when summarise returns { summary: null } (#32)", async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-summary-fallback-log-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-fallback-log', {
+			summarise: { result: { summary: null } },
+			summariseFallback: { result: { summary: 'Fallback text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: 'Fallback text.' });
+		const fallback = allLoggedLines(spies).filter((line) => line.event === 'summary_fallback');
+		expect(fallback.length).toBeGreaterThan(0);
+		expect(fallback[0].linkId).toBe(id);
+		expect(fallback[0].reason).toBe('summary_empty');
+		expect(fallback[0].gateway).toBe(env.AI_GATEWAY);
+		expect((await getLink(id))?.summary).toBe('Fallback text.');
+	});
+
+	it('logs no summary_fallback when summarise returns text (#32)', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-summary-no-fallback-log-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-no-fallback-log', {
+			summarise: { result: { summary: 'Text.' } },
+			summariseFallback: { result: { summary: 'Fallback text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: 'Text.' });
+		expect((await getLink(id))?.summary).toBe('Text.');
+		expect(allLoggedLines(spies).some((line) => line.event === 'summary_fallback')).toBe(false);
 	});
 
 	it('ends failed when screenshot fails, and neither summary step runs (no AI spend on a failed link)', async () => {

@@ -52,4 +52,28 @@ describe('PROGRESS.md: the demo step "open AI Gateway logs and costs" (#5)', () 
 		const lines = demo.split('\n').filter((l) => l.includes('AI Gateway') && l.includes('logs') && l.includes('cost'));
 		expect(lines.length).toBeGreaterThan(0);
 	});
+
+	it('that line also names the gateway `stash` (#32)', () => {
+		const demo = section(progress, 'Demo script (fill in as milestones land)');
+		const lines = demo
+			.split('\n')
+			.filter((l) => l.includes('AI Gateway') && l.includes('logs') && l.includes('cost') && l.includes('`stash`'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});
+
+describe('PROGRESS.md: the summary fallback stays a Workflow step until a dynamic route is tried (#32)', () => {
+	it('the Decisions log has a line with #32 and dynamic route', () => {
+		const decisions = section(progress, 'Decisions log');
+		expect(decisions, 'no ## Decisions log heading').not.toBe('');
+		const lines = decisions.split('\n').filter((l) => l.includes('#32') && l.includes('dynamic route'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	it('Commands for Ahmad has a line with fu5 (#32) and dynamic/summary', () => {
+		const commands = section(progress, 'Commands for Ahmad');
+		expect(commands, 'no ## Commands for Ahmad heading').not.toBe('');
+		const lines = commands.split('\n').filter((l) => l.includes('fu5 (#32)') && l.includes('dynamic/summary'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
 });

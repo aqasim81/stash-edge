@@ -1,3 +1,4 @@
+import { NonRetryableError } from 'cloudflare:workflows';
 import type { PageText } from './browser-run';
 import { log } from './log';
 
@@ -90,15 +91,40 @@ export function cleanSummary(raw: string | null): string | null {
 }
 
 /**
+ * Workers AI errors that a retry cannot fix, by code or by the documented text: 3036 (daily free neurons used up),
+ * 5028 (model deprecated), 5035 (model needs the Workers Paid plan). Codes match as whole numbers only; never add
+ * 429 here, or a gateway rate limit would stop being retried.
+ */
+const PERMANENT_AI_ERROR = /\b(?:3036|5028|5035)\b|daily free allocation|was deprecated on|requires Workers Paid/;
+
+/** Whether a Workers AI error message is a permanent error (see `PERMANENT_AI_ERROR`). */
+export function isPermanentAiError(message: string): boolean {
+	return PERMANENT_AI_ERROR.test(message);
+}
+
+/** Calls `model` with the input shape it declares, so `AiModelList` type-checks each call. */
+function runModel(ai: Ai, model: SummaryModel, messages: ChatMessage[], options: AiOptions): Promise<unknown> {
+	return model === SUMMARY_MODEL
+		? ai.run(SUMMARY_MODEL, { messages, max_completion_tokens: 1024 }, options)
+		: ai.run(FALLBACK_MODEL, { messages, max_tokens: 256 }, options);
+}
+
+/**
  * Asks `model` for a summary of the page through AI Gateway `gatewayId` (metadata `linkId`) and returns the cleaned
- * text, or `null` for an empty answer. Logs `summary_saved` or `summary_empty`; errors from the binding are thrown.
+ * text, or `null` for an empty answer. Logs `summary_saved` or `summary_empty`; errors from the binding are thrown,
+ * a permanent one (`isPermanentAiError`) as a `NonRetryableError` with the same message, so the step does not retry.
  * Throws `no_ai_gateway` without calling the model when `gatewayId` is empty, so no call bypasses the gateway.
  */
 export async function summarise(ai: Ai, model: SummaryModel, gatewayId: string, linkId: string, page: PageText): Promise<string | null> {
 	if (!gatewayId) throw new Error('no_ai_gateway');
-	const messages = summaryMessages(page);
-	const inputs = model === SUMMARY_MODEL ? { messages, max_completion_tokens: 1024 } : { messages, max_tokens: 256 };
-	const result: unknown = await ai.run(model, inputs as never, { gateway: { id: gatewayId, metadata: { linkId } } });
+	let result: unknown;
+	try {
+		result = await runModel(ai, model, summaryMessages(page), { gateway: { id: gatewayId, metadata: { linkId } } });
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (isPermanentAiError(message)) throw new NonRetryableError(message);
+		throw error;
+	}
 	const summary = cleanSummary(responseText(result));
 	if (summary === null) log('warn', 'summary_empty', { linkId, model });
 	else log('info', 'summary_saved', { linkId, model, chars: summary.length });
