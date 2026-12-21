@@ -117,6 +117,16 @@ Done, each with offline tests (`test/search-index.test.ts`, `test/search.test.ts
 - The page has a search box; results are shown with `textContent` and `a.href` (http/https only).
 - Open: Ahmad's checks after the CI deploy and locally (Commands for Ahmad, 9). Links saved before this deploy have
   no vector (re-index follow-up).
+- fu6 (#35): uncached searches are rate limited per IP (`SEARCH_LIMITER`, 10 a minute, 429 "Too many searches");
+  `POST /api/reindex` embeds up to 10 `done` links without a vector a call (`REINDEX_LIMITER`, 1 call a minute per IP;
+  new module `src/reindex.ts`); a failed link's vector is removed (step `remove vector`) and a re-saved link's old
+  vector too; search asks Vectorize for 20 and keeps 5; the embedding text is cut to 500 estimated tokens; the search
+  embed and Vectorize query time out after 10 s (503); `no_ai_gateway` is not retried. A failed `embed` or `index`
+  still fails the link. Open: Ahmad's re-index and checks after the CI deploy (Commands for Ahmad, fu6).
+- Note for issue 18 (k6 search script, PRD 6.10): only cache misses are limited, but answers without results are
+  never cached and many virtual users miss at once while the cache is cold, so the script must warm the cache first,
+  use only queries that return results, and treat 429 as an expected status (do not count it in `http_req_failed`,
+  for example with `http.setResponseCallback(http.expectedStatuses(200, 429))`).
 
 ### 8. Workers AI + AI Gateway: built (#5)
 
@@ -216,6 +226,28 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - `remote: true` on `SEARCH_INDEX` at the top level and in production (#6): Vectorize has no local simulation, so
   `npm run dev` uses the remote index; local vectors land in `stash-search` but production search drops them (no
   `done` row). Alternative: a third `stash-search-dev` index, or local links failing at `index`.
+- Search rate limit: a second limiter `SEARCH_LIMITER`, 10 cache misses a minute per IP, 429 `too_many_requests`
+  (fu6, #35): uncached searches cannot use up the gateway's rate limit that new links need; a cached answer is never
+  limited, and a limiter that throws lets the search through. Alternatives: reuse `SAVE_LIMITER` with a `search:` key
+  (shares the 20-a-minute setting); a WAF rule (issue 17, needs a custom hostname); 503 instead of 429 (would count as
+  a 5xx in the PRD 6.10 load test). Ahmad to confirm (PRD 10 does not list the 429).
+- A failed embed or index still ends the link `failed` (fu6, #35): PRD 7 defines `done` as including the search index.
+  Alternative: `done` without a vector, marked for re-indexing (changes PRD 7 and needs a column). Ahmad to confirm.
+- Re-index through `POST /api/reindex`, 10 links a call, its own limiter `REINDEX_LIMITER` (1 call a minute per IP),
+  `getByIds` to find the missing vectors, a failing link logged, counted and skipped (fu6, #35): no migration, safe to
+  repeat, testable offline, never more than 10 of the gateway's 30 a minute. Alternatives: a local script with remote
+  bindings (cannot be tested offline, needs Ahmad's login), or an `indexed_at` column (changes the PRD 9 data model).
+- Vectors of failed and re-saved links are removed (step `remove vector`, `ctx.waitUntil()` on re-save); search asks
+  Vectorize for 20 and keeps 5 (fu6, #35): an orphan vector no longer takes a result slot. Alternative: over-fetch
+  only, leaving orphans in the index.
+- Embedding text cut by an estimated token budget of 500 (fu6, #35): a dense non-Latin page no longer risks bge's
+  512-token limit (the docs do not say what happens above it); the estimate counts a CJK character as 1 token and a
+  run of ASCII letters as `ceil(length / 3)`. Alternative: a fixed 500-character cut for all text (cuts English
+  summaries too).
+- A 10 s timeout on the search embed and the Vectorize query (fu6, #35): a hanging service answers 503
+  `search_unavailable` instead of holding the request; nothing cancels the call. Alternative: no timeout.
+- `no_ai_gateway` is a `NonRetryableError` in `summarise` and `embed` (fu6, #35): a missing setting does not get better
+  with retries. Alternative: a plain `Error` (90 s or more of retries for the same answer).
 
 - The fallback model runs in its own Workflow step, through the same gateway (#5): the docs do not confirm Workers AI
   models as nodes of an AI Gateway dynamic route, and the Universal Endpoint is deprecated; both calls show in the

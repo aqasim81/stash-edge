@@ -228,21 +228,21 @@ minute and break unrelated cases); every reindex test env likewise an always-all
 
 ## Slices
 
-- [ ] 1. Test helpers and config: `SEARCH_LIMITER` and `REINDEX_LIMITER` in `wrangler.jsonc` (top level, production,
+- [x] 1. Test helpers and config: `SEARCH_LIMITER` and `REINDEX_LIMITER` in `wrangler.jsonc` (top level, production,
       staging, previews), then
       `npx wrangler types`; `test/config.test.ts` and `test/delivery-config.test.ts` green.
-- [ ] 2. `no_ai_gateway` as `NonRetryableError` in `summarise` and `embed`; `test/summary.test.ts` and the `embed`
+- [x] 2. `no_ai_gateway` as `NonRetryableError` in `summarise` and `embed`; `test/summary.test.ts` and the `embed`
       case green.
-- [ ] 3. `estimateTokens`, `MAX_EMBED_TOKENS` and the cut in `embeddingText`; `test/search-index.test.ts` green.
-- [ ] 4. `searchLinks`: `withTimeout` on embed and query, `QUERY_TOP_K = 20` and the cut to `TOP_K`; the timeout and
+- [x] 3. `estimateTokens`, `MAX_EMBED_TOKENS` and the cut in `embeddingText`; `test/search-index.test.ts` green.
+- [x] 4. `searchLinks`: `withTimeout` on embed and query, `QUERY_TOP_K = 20` and the cut to `TOP_K`; the timeout and
       over-fetch cases of `test/search.test.ts` green.
-- [ ] 5. `SEARCH_LIMITER` on a cache miss in `handleSearch`; `readSearch` message; the limiter cases of
+- [x] 5. `SEARCH_LIMITER` on a cache miss in `handleSearch`; `readSearch` message; the limiter cases of
       `test/search.test.ts` and `test/search-view.test.ts` green.
-- [ ] 6. `removeVector`; the `remove vector` step in `ProcessLink`; the old vector removed on re-save in
+- [x] 6. `removeVector`; the `remove vector` step in `ProcessLink`; the old vector removed on re-save in
       `requeueFailedLink` (`ctx` passed to `addLink`); `test/process-link.test.ts`, `test/links.test.ts`,
       `test/queue.test.ts` green.
-- [ ] 7. `src/reindex.ts` and `POST /api/reindex`; `test/reindex.test.ts` green.
-- [ ] 8. PROGRESS.md: decisions log lines (Design), a fu6 paragraph under "9. Vectorize + KV" with the note for issue
+- [x] 7. `src/reindex.ts` and `POST /api/reindex`; `test/reindex.test.ts` green.
+- [x] 8. PROGRESS.md: decisions log lines (Design), a fu6 paragraph under "9. Vectorize + KV" with the note for issue
       18 (k6 search script: warm the cache first, use only queries that return results, expect 429 on misses and do
       not count it in `http_req_failed`), Commands for Ahmad rows;
       `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
@@ -328,6 +328,14 @@ the pull request. A decision marked OPEN stopped the run.
    Alternative: wrap all three.
 7. **Criterion 7: `embed`'s `no_ai_gateway` becomes a `NonRetryableError` too.** Why: the criterion calls `embed`'s
    error the model, but `embed` also throws a plain `Error` today. Alternative: change only `summarise`.
+8. **Build: a byte range cut inside a UTF-8 character is dropped with `TextDecoder.decode(bytes, { stream: true })`**
+   (the decoder holds back the incomplete sequence), not by stripping a trailing U+FFFD. Why: a U+FFFD that is really
+   in the page stays, and no string search is needed. Alternative: `object.text()` and strip a trailing U+FFFD.
+9. **Build: `estimateTokens` counts whitespace as 0 and each non-ASCII code point (an emoji included) as 1.** Why: the
+   plan's rule names letters, digits, punctuation and non-ASCII characters only; WordPiece splits on whitespace without
+   making a token of it. Alternative: count whitespace too (shorter cuts for English text).
+10. **Build: a refused re-index logs `reindex_rate_limited`** (the plan names no event; search's `search_rate_limited`
+    is the pattern). Alternative: no log.
 
 ## Review notes
 

@@ -4,7 +4,7 @@ import { removeLinkObjects } from './link-objects';
 import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
 import { assertPublicHost } from './resolve-host';
-import { embed, embeddingText, indexLink } from './search-index';
+import { embed, embeddingText, indexLink, removeVector } from './search-index';
 import { FALLBACK_MODEL, SUMMARY_MODEL, summarise } from './summary';
 
 /** The queue message for one saved link. */
@@ -53,7 +53,7 @@ const EMBED_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '30 seconds
 /** Vectorize upsert step. */
 const INDEX_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
-/** Step that removes a failed link's R2 objects. */
+/** Steps that remove a failed link's R2 objects or its vector. */
 const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
 /**
@@ -68,18 +68,35 @@ async function checkHost(host: string): Promise<string> {
 	return host;
 }
 
+/** Runs one removal step (`REMOVE_STEP`); a removal that still fails is only logged as `event`, never thrown. */
+async function removeOrLog<T extends Rpc.Serializable<T>>(
+	step: WorkflowStep,
+	name: string,
+	event: string,
+	linkId: string,
+	remove: () => Promise<T>,
+): Promise<void> {
+	try {
+		await step.do(name, REMOVE_STEP, remove);
+	} catch (e) {
+		log('warn', event, { linkId, error: (e as Error).message });
+	}
+}
+
 /**
  * Workflow that processes one saved link: checks the address, reads the page Markdown (Browser Run, or the fallback),
  * checks the final address, takes a screenshot of the final URL (saved to R2), summarises the page with Workers AI
  * through AI Gateway (a failed summary only leaves it empty), embeds title and summary and upserts the vector into
  * Vectorize, then marks the row `done` with its title, summary and screenshot key, or `failed` and removes its R2
- * objects. One outside service per step; every step can
+ * objects and any vector it upserted. One outside service per step; every step can
  * repeat. Browser Run calls are paced for the Free plan's rate limit.
  */
 export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 	/** Runs the steps; any failure is caught and recorded, so the instance ends `complete` unless `mark failed` fails. */
 	async run(event: WorkflowEvent<LinkParams>, step: WorkflowStep): Promise<void> {
 		const { linkId, url, slot = 0 } = event.payload;
+		// Set once `index` returned (also from its cached result on replay): a failure after it removes the vector.
+		let indexed = false;
 		try {
 			await step.do('mark processing', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
@@ -105,6 +122,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }),
 			}));
 			await step.do('index', INDEX_STEP, () => indexLink(this.env.SEARCH_INDEX, linkId, vector));
+			indexed = true;
 
 			await step.do('mark done', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ?, summary = ?, screenshot_key = ? WHERE id = ?")
@@ -113,7 +131,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				log('info', 'link_done', { linkId });
 			});
 		} catch (e) {
-			await this.markFailed(step, linkId, (e as Error).message);
+			await this.markFailed(step, linkId, (e as Error).message, indexed);
 		}
 	}
 
@@ -148,10 +166,10 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 	}
 
 	/**
-	 * Marks the link `failed` with the error, then removes its R2 objects, also when marking failed threw; a removal
-	 * that still fails is only logged.
+	 * Marks the link `failed` with the error, then removes its R2 objects and, when it was `indexed`, its vector, also
+	 * when marking failed threw; a removal that still fails is only logged.
 	 */
-	private async markFailed(step: WorkflowStep, linkId: string, error: string): Promise<void> {
+	private async markFailed(step: WorkflowStep, linkId: string, error: string, indexed: boolean): Promise<void> {
 		try {
 			await step.do(
 				'mark failed',
@@ -162,10 +180,9 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				},
 			);
 		} finally {
-			try {
-				await step.do('remove objects', REMOVE_STEP, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
-			} catch (e) {
-				log('warn', 'objects_not_removed', { linkId, error: (e as Error).message });
+			await removeOrLog(step, 'remove objects', 'objects_not_removed', linkId, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
+			if (indexed) {
+				await removeOrLog(step, 'remove vector', 'vector_not_removed', linkId, () => removeVector(this.env.SEARCH_INDEX, linkId));
 			}
 		}
 	}

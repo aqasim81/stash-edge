@@ -2,7 +2,9 @@ import { screenshotKey } from './browser-run';
 import { json, notFound, badRequest } from './http';
 import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { log } from './log';
+import { handleReindex } from './reindex';
 import { handleSearch } from './search';
+import { removeVector, type SearchIndex } from './search-index';
 import { verifyTurnstile } from './turnstile';
 import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
@@ -23,15 +25,19 @@ type Link = {
 
 /** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
-	/** Routes `GET` and `POST /api/links`, `GET /api/search` and `GET /api/screenshots/:id`; anything else is a 404. */
+	/**
+	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex` and `GET /api/screenshots/:id`;
+	 * anything else is a 404.
+	 */
 	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);
 		const { pathname } = url;
 		const method = request.method;
 
 		if (method === 'GET' && pathname === '/api/links') return listLinks(env);
-		if (method === 'POST' && pathname === '/api/links') return addLink(request, env);
+		if (method === 'POST' && pathname === '/api/links') return addLink(request, env, ctx);
 		if (method === 'GET' && pathname === '/api/search') return handleSearch(request, env, ctx);
+		if (method === 'POST' && pathname === '/api/reindex') return handleReindex(request, env);
 		if (method === 'GET' && pathname.startsWith(SCREENSHOTS_PATH)) return serveScreenshot(env, pathname.slice(SCREENSHOTS_PATH.length));
 		return notFound();
 	},
@@ -95,7 +101,7 @@ function retryDelaySeconds(attempts: number): number {
  * Saves a link: rate limit, Turnstile, URL check, then insert and queue it (201), or return the existing one (200);
  * an existing `failed` one is queued again first.
  */
-async function addLink(request: Request, env: Env): Promise<Response> {
+async function addLink(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 	const ip = request.headers.get('cf-connecting-ip');
 	const { success } = await env.SAVE_LIMITER.limit({ key: ip ?? 'unknown' });
 	if (!success) {
@@ -121,7 +127,7 @@ async function addLink(request: Request, env: Env): Promise<Response> {
 
 	// A new row, or a `failed` one saved again, is queued; any other existing row is returned as it is.
 	if (meta.changes) await queueLink(env, id, url);
-	else await requeueFailedLink(env, url);
+	else await requeueFailedLink(env, ctx, url);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
 	return json({ link }, meta.changes ? 201 : 200);
@@ -129,9 +135,11 @@ async function addLink(request: Request, env: Env): Promise<Response> {
 
 /**
  * Queues a `failed` link again under a new id (a Workflow instance id stays taken after the instance ends), with its
- * old results cleared and a new `created_at`. A link in any other status is not touched.
+ * old results cleared and a new `created_at`. The old id's vector is removed inside `ctx.waitUntil()`, so the answer
+ * is not slowed. A link in any other status is not touched.
  */
-async function requeueFailedLink(env: Env, url: string): Promise<void> {
+async function requeueFailedLink(env: Env, ctx: ExecutionContext, url: string): Promise<void> {
+	const old = await env.DB.prepare("SELECT id FROM links WHERE url = ? AND status = 'failed'").bind(url).first<{ id: string }>();
 	const id = crypto.randomUUID();
 	const { meta } = await env.DB.prepare(
 		"UPDATE links SET id = ?, status = 'queued', error = NULL, title = NULL, summary = NULL, screenshot_key = NULL, created_at = ? WHERE url = ? AND status = 'failed'",
@@ -139,8 +147,18 @@ async function requeueFailedLink(env: Env, url: string): Promise<void> {
 		.bind(id, new Date().toISOString(), url)
 		.run();
 	if (!meta.changes) return;
+	if (old) ctx.waitUntil(removeOldVector(env.SEARCH_INDEX, old.id));
 	log('info', 'link_requeued', { linkId: id });
 	await queueLink(env, id, url);
+}
+
+/** Removes a re-saved link's old vector; a failure is only logged (`vector_not_removed`), never thrown. */
+async function removeOldVector(index: SearchIndex, linkId: string): Promise<void> {
+	try {
+		await removeVector(index, linkId);
+	} catch (e) {
+		log('warn', 'vector_not_removed', { linkId, error: (e as Error).message });
+	}
 }
 
 /**

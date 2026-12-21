@@ -52,12 +52,41 @@ export async function cacheKey(query: string): Promise<string> {
 }
 
 /**
- * Embeds the query, asks Vectorize for the `TOP_K` nearest links and reads their `done` rows from D1 (bound
- * parameters only). Returns them best first with their `score`; a match without a `done` row is dropped.
+ * Vectorize is asked for this many matches, so orphan vectors (failed or removed links) do not shrink the `TOP_K`
+ * results.
  */
-export async function searchLinks(env: Env, query: string): Promise<SearchResult[]> {
-	const vector = await embed(env.AI, env.AI_GATEWAY, query, { kind: 'search' });
-	const { matches } = await env.SEARCH_INDEX.query(vector, { topK: TOP_K, returnValues: false, returnMetadata: 'none' });
+export const QUERY_TOP_K = 20;
+
+/** The query embedding and the Vectorize query each give up after this long. */
+export const SEARCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Settles like `promise`, or rejects with `search_timeout` after `ms`; the timer is cleared either way. Nothing
+ * cancels the underlying call.
+ */
+export async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error('search_timeout')), ms);
+	});
+	try {
+		return await Promise.race([promise, timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Embeds the query, asks Vectorize for the `QUERY_TOP_K` nearest links (each call cut off after `timeoutMs`) and
+ * reads their `done` rows from D1 (bound parameters only). Returns at most `TOP_K` of them, best first with their
+ * `score`; a match without a `done` row is dropped.
+ */
+export async function searchLinks(env: Env, query: string, timeoutMs = SEARCH_TIMEOUT_MS): Promise<SearchResult[]> {
+	const vector = await withTimeout(embed(env.AI, env.AI_GATEWAY, query, { kind: 'search' }), timeoutMs);
+	const { matches } = await withTimeout(
+		env.SEARCH_INDEX.query(vector, { topK: QUERY_TOP_K, returnValues: false, returnMetadata: 'none' }),
+		timeoutMs,
+	);
 	if (matches.length === 0) return [];
 
 	const ids = matches.map((match) => match.id);
@@ -74,7 +103,8 @@ export async function searchLinks(env: Env, query: string): Promise<SearchResult
 		.flatMap((match) => {
 			const row = rows.get(match.id);
 			return row ? [{ ...row, score: match.score }] : [];
-		});
+		})
+		.slice(0, TOP_K);
 }
 
 /** Reads a cached answer; a failing KV read is logged and counts as a miss. */
@@ -97,10 +127,25 @@ async function writeCache(cache: KVNamespace, key: string, answer: SearchAnswer)
 }
 
 /**
+ * True when the limiter lets one more uncached search from `ip` (`unknown` without one) through. A limiter that
+ * throws is logged and lets the search through: it is a guard, not part of the answer.
+ */
+async function allowSearch(limiter: RateLimit, ip: string | null): Promise<boolean> {
+	try {
+		const { success } = await limiter.limit({ key: ip ?? 'unknown' });
+		return success;
+	} catch (e) {
+		log('warn', 'search_limiter_failed', { error: (e as Error).message });
+		return true;
+	}
+}
+
+/**
  * `GET /api/search?q=`: 400 `bad_query` for a missing, empty or too long query; a cached answer from KV
- * (`x-stash-cache: hit`); else a fresh search (`x-stash-cache: miss`) whose answer is written to KV inside
- * `ctx.waitUntil()`. An answer without results is not cached, so a link indexed a minute later shows up on the next
- * search. Anything the search throws answers 503 `search_unavailable`. The query text is never logged.
+ * (`x-stash-cache: hit`); else 429 `too_many_requests` when `SEARCH_LIMITER` refuses the IP; else a fresh search
+ * (`x-stash-cache: miss`) whose answer is written to KV inside `ctx.waitUntil()`. An answer without results is not
+ * cached, so a link indexed a minute later shows up on the next search. Anything the search throws answers 503
+ * `search_unavailable`. The query text is never logged.
  */
 export async function handleSearch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 	const query = normaliseQuery(new URL(request.url).searchParams.get('q'));
@@ -111,6 +156,11 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
 	if (cached) {
 		log('info', 'search', { cache: 'hit', results: cached.results.length });
 		return json(cached, 200, { 'x-stash-cache': 'hit' });
+	}
+
+	if (!(await allowSearch(env.SEARCH_LIMITER, request.headers.get('cf-connecting-ip')))) {
+		log('warn', 'search_rate_limited');
+		return json({ error: 'too_many_requests' }, 429);
 	}
 
 	let results: SearchResult[];
