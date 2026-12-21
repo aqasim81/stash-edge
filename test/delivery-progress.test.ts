@@ -146,6 +146,30 @@ describe('PROGRESS.md: Commands for Ahmad for fu6 (#35)', () => {
 	});
 });
 
+describe('PROGRESS.md: StashAgent, the live feed and the chat (#8)', () => {
+	const demo = section(progress, 'Demo script (fill in as milestones land)');
+
+	it('the Demo script has a live-feed step (/api/live or the word live)', () => {
+		expect(demo, 'no ## Demo script heading').not.toBe('');
+		const lines = demo.split('\n').filter((l) => l.includes('/api/live') || /\blive\b/i.test(l.replace(/https?:\/\/\S+/g, '')));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	it('the Demo script has a chat step with "Ask"', () => {
+		const lines = demo.split('\n').filter((l) => l.includes('Ask'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	it('has a "### 10+14. StashAgent" subsection', () => {
+		expect(subsection(progress, '10+14. StashAgent'), 'no ### 10+14. StashAgent heading').not.toBe('');
+	});
+
+	it('the Decisions log has an item with #8 and StashAgent', () => {
+		const decisions = items(section(progress, 'Decisions log')).filter((item) => item.includes('#8') && item.includes('StashAgent'));
+		expect(decisions.length).toBeGreaterThan(0);
+	});
+});
+
 describe('PROGRESS.md: the demo step "Search in plain words" (#6)', () => {
 	it('the Demo script has a search line naming /api/search or Search, together with KV', () => {
 		const demo = section(progress, 'Demo script (fill in as milestones land)');

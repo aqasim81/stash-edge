@@ -362,6 +362,25 @@ describe('GET /api/search: 503 search_unavailable when a service fails', () => {
 	});
 });
 
+describe('GET /api/search: a Guardrails block of the query embedding (#8)', () => {
+	it('answers 503 { error: search_unavailable } and logs search_failed with the 2016 error, without the query', async () => {
+		const spies = spyOnConsole();
+		const query = `blocked-query-${uniqueId()}`;
+		const t = searchEnv({ aiError: new Error('AiGatewayError: 2016: Prompt blocked due to security configurations') });
+
+		const res = await search(t.env, query);
+
+		expect(res.status).toBe(503);
+		expect(await res.json()).toEqual({ error: 'search_unavailable' });
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'search_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].error).toEqual(expect.stringContaining('2016'));
+		expect(t.index.query).not.toHaveBeenCalled();
+		expect(t.cache.put).not.toHaveBeenCalled();
+		expect(consoleText(spies).join('\n')).not.toContain(query);
+	});
+});
+
 describe('GET /api/search: the query text is user data and never logged', () => {
 	it('logs no query text on a miss, a hit or a failure', async () => {
 		const spies = spyOnConsole();

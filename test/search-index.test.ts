@@ -197,6 +197,20 @@ describe('embed(ai, gatewayId, text, metadata): one Workers AI call through AI G
 		expect((error as Error).message).toContain(text);
 	});
 
+	it.each([
+		['2016 (prompt blocked)', 'AiGatewayError: 2016: Prompt blocked due to security configurations'],
+		['2017 (response blocked)', 'AiGatewayError: 2017: Response blocked due to security configurations'],
+	])('turns a Guardrails block %s into a NonRetryableError with the same message (#8)', async (_label, text) => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ throws: new Error(text) });
+
+		const error = await embedError(ai, 'stash', 'text', { linkId: 'link-blocked', kind: 'link' });
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toContain(text);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
 	it('rethrows another error as the same error object, not a NonRetryableError (the step retries it)', async () => {
 		spyOnConsole();
 		const original = new Error('AiGatewayError: 2003: Rate limited');

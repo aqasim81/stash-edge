@@ -29,8 +29,16 @@ type VectorizeEntry = { binding: string; index_name?: string; remote?: boolean }
 /** A KV namespace binding entry. */
 type KvEntry = { binding: string; id?: string };
 
+/** A Durable Object binding entry (#8). */
+type DurableObjectEntry = { name: string; class_name?: string; script_name?: string };
+/** A Durable Object migration (#8). */
+type Migration = { tag: string; new_sqlite_classes?: string[]; new_classes?: string[] };
+
 /** The bindings this app declares, at the top level, in an environment or in a previews block. */
 type Bindings = {
+	durable_objects?: { bindings?: DurableObjectEntry[] };
+	migrations?: Migration[];
+	compatibility_flags?: string[];
 	vectorize?: VectorizeEntry[];
 	kv_namespaces?: KvEntry[];
 	d1_databases?: D1Entry[];
@@ -79,6 +87,8 @@ const PROD_VALUES = [
 	'1001',
 	'1003',
 	'1005',
+	'1007',
+	// No 'StashAgent' here: previews bind STASH_AGENT to the same class name, in their own namespace (#8).
 	'stash-edge',
 	'stash-screenshots',
 	'stash-search',
@@ -131,9 +141,10 @@ function leafValues(value: unknown): string[] {
 }
 
 describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
-	const expected = ['DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'REINDEX_LIMITER', 'SAVE_LIMITER', 'SEARCH_LIMITER'];
+	// CHAT_LIMITER: #8.
+	const expected = ['CHAT_LIMITER', 'DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'REINDEX_LIMITER', 'SAVE_LIMITER', 'SEARCH_LIMITER'];
 
-	it('the top level declares DB, LINKS_QUEUE, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
+	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
 		expect(bindingNames(config)).toEqual(expected);
 	});
 
@@ -433,17 +444,81 @@ describe('wrangler.jsonc: SEARCH_LIMITER and REINDEX_LIMITER rate limiters (#35)
 		expect(production?.ratelimits).toEqual(config.ratelimits);
 	});
 
-	it("the three limiters' namespace ids are all different in each block (bindings that share an id share counters)", () => {
+	it("the four limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8)", () => {
 		for (const [label, b] of blocks) {
-			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER'].map((name) => namedLimiter(b, name)?.namespace_id);
+			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER'].map((name) => namedLimiter(b, name)?.namespace_id);
 			for (const id of ids) expect(id, `${label}: a limiter has no namespace_id`).toEqual(expect.any(String));
-			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(3);
+			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(4);
 		}
 	});
 
-	it('no production limiter id (1001, 1003, 1005) appears in previews', () => {
+	it('no production limiter id (1001, 1003, 1005, 1007) appears in previews', () => {
 		const ids = (previews?.ratelimits ?? []).map((r) => r.namespace_id);
-		expect(ids.length).toBe(3);
-		for (const prod of ['1001', '1003', '1005']) expect(ids).not.toContain(prod);
+		expect(ids.length).toBe(4);
+		for (const prod of ['1001', '1003', '1005', '1007']) expect(ids).not.toContain(prod);
+	});
+});
+
+/** Returns the Durable Object binding named `STASH_AGENT` (#8). */
+function stashAgent(b: Bindings | undefined): DurableObjectEntry | undefined {
+	return b?.durable_objects?.bindings?.find((d) => d.name === 'STASH_AGENT');
+}
+
+describe('wrangler.jsonc: STASH_AGENT, the per-owner StashAgent on SQLite (#8)', () => {
+	const previews = staging?.previews;
+	const blocks = [
+		['top level', config],
+		['production', production],
+		['staging', staging],
+		['staging previews', previews],
+	] as const;
+
+	it('binds STASH_AGENT to the class StashAgent at the top level, in production, staging and staging previews', () => {
+		for (const [label, b] of blocks) {
+			const entry = stashAgent(b);
+			expect(entry, `${label}: no STASH_AGENT`).toBeDefined();
+			expect(entry?.class_name, label).toBe('StashAgent');
+			expect(entry?.script_name, `${label}: the class lives in this Worker`).toBeUndefined();
+		}
+	});
+
+	it('production durable_objects equal the top level (a bare deploy changes nothing)', () => {
+		expect(production?.durable_objects).toEqual(config.durable_objects);
+	});
+
+	it('the top level has the migration v1 with new_sqlite_classes [StashAgent] (SQLite storage) and no new_classes', () => {
+		expect(config.migrations).toEqual([{ tag: 'v1', new_sqlite_classes: ['StashAgent'] }]);
+		for (const migration of config.migrations ?? []) expect(migration.new_classes).toBeUndefined();
+	});
+
+	it('production and staging repeat the same migrations as the top level', () => {
+		expect(production?.migrations).toEqual(config.migrations);
+		expect(staging?.migrations).toEqual(config.migrations);
+	});
+
+	it('compatibility_flags has nodejs_compat (the agents package needs it)', () => {
+		expect(config.compatibility_flags ?? []).toContain('nodejs_compat');
+	});
+});
+
+describe('wrangler.jsonc: CHAT_LIMITER, 5 questions a minute per owner (#8)', () => {
+	const previews = staging?.previews;
+
+	it('allows 5 a minute (simple { limit: 5, period: 60 }) in every block', () => {
+		for (const [label, b] of [
+			['top level', config],
+			['production', production],
+			['staging', staging],
+			['previews', previews],
+		] as const) {
+			expect(namedLimiter(b, 'CHAT_LIMITER')?.simple, label).toEqual({ limit: 5, period: 60 });
+		}
+	});
+
+	it('is namespace 1007 at the top level and in production, 1008 in staging and previews', () => {
+		expect(namedLimiter(config, 'CHAT_LIMITER')?.namespace_id).toBe('1007');
+		expect(namedLimiter(production, 'CHAT_LIMITER')?.namespace_id).toBe('1007');
+		expect(namedLimiter(staging, 'CHAT_LIMITER')?.namespace_id).toBe('1008');
+		expect(namedLimiter(previews, 'CHAT_LIMITER')?.namespace_id).toBe('1008');
 	});
 });

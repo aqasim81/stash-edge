@@ -9,9 +9,12 @@ import {
 	fakeVector,
 	getLink,
 	insertLink,
+	isLinkStatus,
 	loggedLines,
 	mockSiteverify,
+	openLive,
 	spyOnConsole,
+	uniqueId,
 } from './helpers';
 
 afterEach(() => {
@@ -37,6 +40,11 @@ const STEP = {
 	markFailed: 'mark failed',
 	removeObjects: 'remove objects',
 	removeVector: 'remove vector',
+	// #8: the live updates to the owner's StashAgent, and the title-only embedding after a Guardrails block.
+	notifyProcessing: 'notify processing',
+	notifyDone: 'notify done',
+	notifyFailed: 'notify failed',
+	embedTitleOnly: 'embed (title only)',
 } as const;
 
 /** A mocked step: its result, or the error it throws on every attempt. */
@@ -55,7 +63,23 @@ type StepMocks = {
 	embed?: StepMock;
 	index?: StepMock;
 	removeVector?: StepMock;
+	embedTitleOnly?: StepMock;
+	notifyProcessing?: StepMock;
+	notifyDone?: StepMock;
+	notifyFailed?: StepMock;
+	/** `real`: the notify steps are not mocked and reach the owner's real local StashAgent (#8). Default `mock`. */
+	notify?: 'mock' | 'real';
 };
+
+/** What a mocked notify step returns by default (#8). */
+const NOTIFIED = { notified: true };
+
+/** The vector the `embed (title only)` step returns by default (#8): another value than `embed`'s. */
+const TITLE_EMBEDDING = { vector: fakeVector(0.02) };
+
+/** A Guardrails block of the prompt (2016) and of the response (2017), as AI Gateway reports them (#8). */
+const BLOCKED_2016 = 'AiGatewayError: 2016: Prompt blocked due to security configurations';
+const BLOCKED_2017 = 'AiGatewayError: 2017: Response blocked due to security configurations';
 
 /** The summary the summary steps return by default (an object, never a bare null: Miniflare needs a truthy mock). */
 const DEFAULT_SUMMARY = { summary: 'A summary.' };
@@ -96,7 +120,17 @@ async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: Ste
 		[STEP.index, mocks.index ?? { result: { indexed: id } }],
 		// The vector removal on the failure path (#35): never reaches Vectorize.
 		[STEP.removeVector, mocks.removeVector ?? { result: { removed: id } }],
+		// The title-only embedding after a Guardrails block (#8): never reaches Workers AI.
+		[STEP.embedTitleOnly, mocks.embedTitleOnly ?? { result: TITLE_EMBEDDING }],
 	];
+	// The live updates (#8): mocked, unless a case needs the real broadcast.
+	if (mocks.notify !== 'real') {
+		all.push(
+			[STEP.notifyProcessing, mocks.notifyProcessing ?? { result: NOTIFIED }],
+			[STEP.notifyDone, mocks.notifyDone ?? { result: NOTIFIED }],
+			[STEP.notifyFailed, mocks.notifyFailed ?? { result: NOTIFIED }],
+		);
+	}
 	for (const [name, mock] of all) {
 		if ('error' in mock) await m.mockStepError({ name }, mock.error);
 		else await m.mockStepResult({ name }, mock.result);
@@ -168,7 +202,7 @@ describe('ProcessLink Workflow: success', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, summarise, embed, index, mark done', async () => {
+	it('runs the steps of the plan, by name: mark processing, notify processing, check address, read page, screenshot, summarise, embed, index, mark done, notify done', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-step-names-1';
 		const url = 'https://example.com/workflow-step-names';
@@ -184,6 +218,11 @@ describe('ProcessLink Workflow: success', () => {
 		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
 		await stepResult(instance, STEP.markDone);
 		await expectNoResult(instance, STEP.summariseFallback);
+		// #8: the live updates after mark processing and after mark done; no failure, so no notify failed.
+		expect(await stepResult(instance, STEP.notifyProcessing)).toEqual(NOTIFIED);
+		expect(await stepResult(instance, STEP.notifyDone)).toEqual(NOTIFIED);
+		await expectNoResult(instance, STEP.notifyFailed);
+		await expectNoResult(instance, STEP.embedTitleOnly);
 		const link = await getLink(id);
 		expect(link?.title).not.toBe(FALLBACK_TITLE);
 		expect(link?.summary).toBe(DEFAULT_SUMMARY.summary);
@@ -989,5 +1028,201 @@ describe('ProcessLink Workflow: the vector of a link that fails after index is r
 		const notRemoved = loggedLines(spies.warn).filter((line) => line.event === 'vector_not_removed');
 		expect(notRemoved.length).toBeGreaterThan(0);
 		expect(notRemoved[0].linkId).toBe(id);
+	});
+});
+
+describe('ProcessLink Workflow: notifies the owner StashAgent of each status (#8)', () => {
+	it('runs notify failed (not notify done) after mark failed for a failing link', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-notify-failed-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-notify-failed', {
+			readPage: { error: new NonRetryableError('HTTP 404') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		expect(await stepResult(instance, STEP.notifyProcessing)).toEqual(NOTIFIED);
+		await stepResult(instance, STEP.markFailed);
+		expect(await stepResult(instance, STEP.notifyFailed)).toEqual(NOTIFIED);
+		await expectNoResult(instance, STEP.notifyDone);
+	});
+
+	it('runs notify failed, not notify done, when mark done fails for good (notify done comes after mark done)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-notify-mark-done-fails-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-notify-mark-done-fails', {}, async (m) => {
+			await m.mockStepError({ name: STEP.markDone }, new Error('D1 unavailable'));
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		expect(await stepResult(instance, STEP.notifyFailed)).toEqual(NOTIFIED);
+		await expectNoResult(instance, STEP.notifyDone);
+	});
+
+	it('still runs notify failed when mark failed fails for good (it runs in the finally block)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-notify-mark-failed-throws-1';
+		const url = 'https://example.com/workflow-notify-mark-failed-throws';
+		await insertLink(id, url);
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url, { readPage: { error: new NonRetryableError('HTTP 404') } });
+			await m.mockStepError({ name: STEP.markFailed }, new Error('D1 unavailable'));
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		// markFailed rethrows the mark failed error after its finally block, so the instance ends errored.
+		await instance.waitForStatus('errored');
+
+		expect(await stepResult(instance, STEP.notifyFailed)).toEqual(NOTIFIED);
+		await expectNoResult(instance, STEP.notifyDone);
+	});
+
+	it('leaves the link done, logs notify_failed with linkId and status, and completes when notify done fails for good', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-notify-done-fails-1';
+
+		// runLink returns only after the instance reached `complete`.
+		await using instance = await runLink(id, 'https://example.com/workflow-notify-done-fails', {
+			notifyDone: { error: new Error('agent unavailable') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.error).toBeNull();
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'notify_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].linkId).toBe(id);
+		expect(failed[0].status).toBe('done');
+		await expectNoResult(instance, STEP.notifyFailed);
+		await expectNoResult(instance, STEP.markFailed);
+		await expectNoResult(instance, STEP.removeObjects);
+		expect(allLoggedLines(spies).some((line) => line.event === 'link_failed')).toBe(false);
+	});
+
+	it('still ends done and logs notify_failed when notify processing fails for good (a live update never fails a link)', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-notify-processing-fails-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-notify-processing-fails', {
+			notifyProcessing: { error: new Error('agent unavailable') },
+		});
+
+		expect((await getLink(id))?.status).toBe('done');
+		expect(await stepResult(instance, STEP.notifyDone)).toEqual(NOTIFIED);
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'notify_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].linkId).toBe(id);
+		expect(failed[0].status).toBe('processing');
+	});
+
+	it('still ends failed with the original error when notify failed fails for good', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-notify-failed-fails-1';
+
+		await using _instance = await runLink(id, 'https://example.com/workflow-notify-failed-fails', {
+			readPage: { error: new NonRetryableError('HTTP 404') },
+			notifyFailed: { error: new Error('agent unavailable') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('HTTP 404');
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'notify_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].status).toBe('failed');
+	});
+
+	it(
+		'a socket open to the owner agent (GET /api/live) sees processing, then done, for a real Workflow run',
+		{ timeout: 20_000 },
+		async () => {
+			mockSiteverify(true);
+			spyOnConsole();
+			// A UUID: the agent ignores any other link id.
+			const id = uniqueId();
+			const socket = await openLive(env);
+			try {
+				await using _instance = await runLink(id, `https://example.com/workflow-live-${id}`, { notify: 'real' });
+
+				const processing = await socket.next(isLinkStatus(id, 'processing'), 5000);
+				const done = await socket.next(isLinkStatus(id, 'done'), 5000);
+				expect(processing).toEqual({ type: 'link_status', linkId: id, status: 'processing' });
+				expect(done).toEqual({ type: 'link_status', linkId: id, status: 'done' });
+				expect(socket.frames.indexOf(processing)).toBeLessThan(socket.frames.indexOf(done));
+				expect(socket.frames.some(isLinkStatus(id, 'failed'))).toBe(false);
+			} finally {
+				socket.close();
+			}
+		},
+	);
+});
+
+describe('ProcessLink Workflow: a Guardrails block (2016/2017) of the embedding falls back to the title (#8)', () => {
+	it.each([
+		['2016', BLOCKED_2016],
+		['2017', BLOCKED_2017],
+	])('runs embed (title only) after embed is blocked with %s, indexes its vector and ends done', async (code, message) => {
+		const fetchSpy = mockSiteverify(true);
+		const id = `workflow-embed-blocked-${code}`;
+
+		await using instance = await runLink(id, `https://example.com/${id}`, {
+			embed: { error: new NonRetryableError(message) },
+		});
+
+		expect(await stepResult(instance, STEP.embedTitleOnly)).toEqual(TITLE_EMBEDDING);
+		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
+		await stepResult(instance, STEP.markDone);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.error).toBeNull();
+		expect(link?.title).toBe('T');
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends failed with an error naming 2016 when embed and embed (title only) are both blocked', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-blocked-both-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-blocked-both', {
+			embed: { error: new NonRetryableError(BLOCKED_2016) },
+			embedTitleOnly: { error: new NonRetryableError(BLOCKED_2016) },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('2016');
+		await expectNoResult(instance, STEP.index);
+		await expectNoResult(instance, STEP.markDone);
+		expect(await stepResult(instance, STEP.notifyFailed)).toEqual(NOTIFIED);
+	});
+
+	it('does not run embed (title only) when embed fails with another error (3040); the link ends failed', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-other-error-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-other-error', {
+			embed: { error: new Error('AiGatewayError: 3040: out of capacity') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		await expectNoResult(instance, STEP.embedTitleOnly);
+	});
+
+	it('does not run embed (title only) for a permanent error that is not a block (3036)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-3036-no-title-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-3036-no-title', {
+			embed: { error: new NonRetryableError('AiGatewayError: 3036: You have used up your daily free allocation') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		await expectNoResult(instance, STEP.embedTitleOnly);
 	});
 });
