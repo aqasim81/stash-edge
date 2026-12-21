@@ -64,7 +64,7 @@ PAUSE_POLL_SECONDS="${PAUSE_POLL_SECONDS:-30}"
 CI_POLL_SECONDS="${CI_POLL_SECONDS:-30}"
 CI_START_SECONDS="${CI_START_SECONDS:-300}"
 CI_TIMEOUT_SECONDS="${CI_TIMEOUT_SECONDS:-1500}"
-ALLOWED_PATHS_RE='^(src/|test/|migrations/|public/|docs/|wrangler\.jsonc$|worker-configuration\.d\.ts$|package(-lock)?\.json$|PROGRESS\.md$|AI_NOTES\.md$|README\.md$|vitest\.config\.mts$|tsconfig\.json$|eslint\.config\.mjs$)'
+ALLOWED_PATHS_RE='^(src/|test/|migrations/|public/|docs/|eval/|wrangler\.jsonc$|worker-configuration\.d\.ts$|package(-lock)?\.json$|PROGRESS\.md$|AI_NOTES\.md$|README\.md$|vitest\.config\.mts$|tsconfig\.json$|eslint\.config\.mjs$)'
 ISSUE=""
 UNTIL=""
 MAIN_SHA=""
@@ -402,7 +402,7 @@ verify_stage() {
     [[ -z "$stray" ]] || die "$stage committed files outside the allowed paths; review before continuing:
 $stray"
     if [[ "$mode" == nocode ]]; then
-        stray="$(git diff --name-only "$pre_head" HEAD | grep -E '^(src/|migrations/|public/|wrangler\.jsonc$)' || true)"
+        stray="$(git diff --name-only "$pre_head" HEAD | grep -E '^(src/|migrations/|public/|eval/|wrangler\.jsonc$)' || true)"
         [[ -z "$stray" ]] || die "$stage committed code, which only the ship stage may do (rule 6):
 $stray"
     elif [[ "$mode" == pushed ]]; then

@@ -333,13 +333,28 @@ test_flow() {
     expect_flow "DRY_RUN prints the plan session and changes nothing" 0 "DRY RUN stage plan" "DRY_RUN=1"
 }
 
+# The paths a stage may commit (ALLOWED_PATHS_RE in run_issue.sh).
+test_paths() {
+    echo "paths"
+    local re path
+    re="$(sed -n "s/^ALLOWED_PATHS_RE='\\(.*\\)'$/\\1/p" "$SCRIPT_DIR/run_issue.sh")"
+    [[ -n "$re" ]] || { bad "paths: ALLOWED_PATHS_RE not found"; return; }
+    for path in src/a.ts test/a.test.ts eval/summary.eval.ts eval/wrangler.jsonc docs/eval-report.md package.json; do
+        if grep -Eq "$re" <<<"$path"; then ok "paths allow $path"; else bad "paths: $path should be allowed"; fi
+    done
+    for path in .gitignore .github/workflows/ci.yml scripts/auto/guard.mjs .claude/settings.json evaluation/x.ts; do
+        if grep -Eq "$re" <<<"$path"; then bad "paths: $path should be refused"; else ok "paths refuse $path"; fi
+    done
+}
+
 case "${1:-all}" in
     guard) test_guard ;;
     flow) test_flow ;;
     audit) test_audit ;;
     queue) test_queue ;;
-    all) test_guard && test_audit && test_queue && test_flow ;;
-    *) echo "usage: $0 [guard|audit|queue|flow]"; exit 2 ;;
+    paths) test_paths ;;
+    all) test_paths && test_guard && test_audit && test_queue && test_flow ;;
+    *) echo "usage: $0 [guard|audit|queue|flow|paths]"; exit 2 ;;
 esac
 
 echo

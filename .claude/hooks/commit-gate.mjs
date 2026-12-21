@@ -17,7 +17,7 @@ if (/\bgit\s+add\b/.test(command)) block('stage and commit in separate commands,
 if (/\bgit\s+commit\b.*\s-(a|am|-all)\b/.test(command)) block('do not use git commit -a; stage files first.');
 
 const staged = execSync('git diff --cached --name-only', { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
-const code = staged.filter((f) => /^(src\/|migrations\/|public\/|wrangler\.jsonc$)/.test(f));
+const code = staged.filter((f) => /^(src\/|migrations\/|public\/|eval\/|wrangler\.jsonc$)/.test(f));
 if (code.length === 0) process.exit(0);
 
 const tree = execSync('git write-tree', { encoding: 'utf8' }).trim();
