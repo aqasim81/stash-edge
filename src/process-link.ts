@@ -1,5 +1,5 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from 'cloudflare:workers';
-import { readPage, takeScreenshot, type PageRead } from './browser-run';
+import { readPage, takeScreenshot, type PageRead, type PageText } from './browser-run';
 import { removeLinkObjects } from './link-objects';
 import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
@@ -57,7 +57,7 @@ async function checkHost(host: string): Promise<string> {
  * repeat. Browser Run calls are paced for the Free plan's rate limit.
  */
 export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
-	/** Runs the steps; any failure is caught and recorded, so the instance always ends `complete`. */
+	/** Runs the steps; any failure is caught and recorded, so the instance ends `complete` unless `mark failed` fails. */
 	async run(event: WorkflowEvent<LinkParams>, step: WorkflowStep): Promise<void> {
 		const { linkId, url, slot = 0 } = event.payload;
 		try {
@@ -88,34 +88,49 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 		}
 	}
 
-	/** Marks the link `failed` with the error, then removes its R2 objects; a removal that still fails is only logged. */
+	/**
+	 * Marks the link `failed` with the error, then removes its R2 objects, also when marking failed threw; a removal
+	 * that still fails is only logged.
+	 */
 	private async markFailed(step: WorkflowStep, linkId: string, error: string): Promise<void> {
-		await step.do('mark failed', { retries: { limit: 5, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' }, async () => {
-			await this.env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?").bind(error, linkId).run();
-			log('warn', 'link_failed', { linkId, error });
-		});
 		try {
-			await step.do('remove objects', REMOVE_STEP, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
-		} catch (e) {
-			log('warn', 'objects_not_removed', { linkId, error: (e as Error).message });
+			await step.do(
+				'mark failed',
+				{ retries: { limit: 5, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' },
+				async () => {
+					await this.env.DB.prepare("UPDATE links SET status = 'failed', error = ? WHERE id = ?").bind(error, linkId).run();
+					log('warn', 'link_failed', { linkId, error });
+				},
+			);
+		} finally {
+			try {
+				await step.do('remove objects', REMOVE_STEP, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
+			} catch (e) {
+				log('warn', 'objects_not_removed', { linkId, error: (e as Error).message });
+			}
 		}
 	}
 
 	/**
 	 * Reads the page with Browser Run. When Browser Run itself failed (message `browser_run_...`), the fallback fetches
 	 * the HTML and converts it with Workers AI; any other failure (a 4xx from the site, a blocked address) is thrown.
-	 * Returns the title, excerpt and the page's final URL.
+	 * Returns the title, excerpt and the page's final URL. A step result cached by the version before #29 (no
+	 * `finalUrl`; a plain HTML key) is still accepted on replay, with the first URL as the final URL.
 	 */
 	private async readPageText(step: WorkflowStep, linkId: string, url: string): Promise<PageRead> {
 		try {
-			return await step.do('read page', BROWSER_STEP, () => readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url));
+			const read: PageText & { finalUrl?: string } = await step.do('read page', BROWSER_STEP, () =>
+				readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url),
+			);
+			return { ...read, finalUrl: read.finalUrl ?? url };
 		} catch (e) {
 			const reason = (e as Error).message;
 			if (!BROWSER_RUN_FAILED.test(reason)) throw e;
-			const fetched = await step.do('fetch page (fallback)', FETCH_STEP, async () => {
+			const result: { key: string; finalUrl: string } | string = await step.do('fetch page (fallback)', FETCH_STEP, async () => {
 				log('warn', 'page_fallback', { linkId, reason });
 				return fetchPageHtml(this.env.SCREENSHOTS, linkId, url);
 			});
+			const fetched = typeof result === 'string' ? { key: result, finalUrl: url } : result;
 			const text = await step.do('convert page (fallback)', CONVERT_STEP, () =>
 				convertPage(this.env.AI, this.env.SCREENSHOTS, linkId, fetched.key),
 			);

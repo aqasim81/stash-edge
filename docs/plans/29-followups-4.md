@@ -293,6 +293,15 @@ the pull request. A decision marked OPEN stopped the run.
    parsers live there. Alternative: a second IP parser in `resolve-host.ts`.
 9. **Build: a malformed `meta.redirectChain[].url` or `meta.finalUrl` gives `browser_run_bad_reply: bad url in
 meta`** (was `bad finalUrl`), one message for both. Alternative: two messages.
+10. **Code review: fixed** a `meta.redirectChain` that is not an array of objects (now `browser_run_bad_reply`, so
+    the fallback runs, instead of a TypeError retried 5 times); `remove objects` now runs in a `finally`, also when
+    `mark failed` fails; `read page` and `fetch page (fallback)` results cached before #29 (no `finalUrl`, a plain
+    key) are accepted on replay with the first URL as final URL, so links in flight at deploy time do not fail.
+    Alternative for the replay case: rename the changed steps so they run again.
+11. **Code review: not fixed here, carried as follow-ups** (all already listed under Risks): redirect hops and the
+    screenshot's own navigation are checked by name only; slots count acked messages and do not bound retries; a
+    reply without `meta` goes to the fallback (decision 5). Why: each needs a design change (per-hop DoH, a Durable
+    Object pacer, or a screenshot action with `meta`), beyond this follow-up issue.
 
 ## Review notes
 

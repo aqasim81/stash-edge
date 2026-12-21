@@ -58,8 +58,24 @@ export type PageRead = PageText & { finalUrl: string };
 type MarkdownReply = {
 	success?: boolean;
 	result?: unknown;
-	meta?: { status?: number; title?: string; finalUrl?: string; redirectChain?: { url?: string }[] };
+	meta?: { status?: number; title?: string; finalUrl?: unknown; redirectChain?: unknown };
 };
+
+/**
+ * The hop URLs of `meta.redirectChain` (a hop without `url` is skipped); a chain or hop of another shape throws
+ * NonRetryableError `browser_run_bad_reply`, so the fallback runs.
+ */
+function redirectHops(redirectChain: unknown): string[] {
+	if (redirectChain === undefined) return [];
+	if (!Array.isArray(redirectChain)) throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+	return redirectChain.flatMap((hop: unknown) => {
+		if (typeof hop !== 'object' || hop === null) throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+		const hopUrl = (hop as { url?: unknown }).url;
+		if (hopUrl === undefined) return [];
+		if (typeof hopUrl !== 'string') throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+		return [hopUrl];
+	});
+}
 
 /**
  * Reads the page as Markdown with Browser Run, saves the full Markdown at `pages/<id>.md` and returns its title,
@@ -78,12 +94,11 @@ export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: st
 	if (typeof reply.result !== 'string') throw new NonRetryableError('browser_run_bad_reply: no result');
 
 	// The browser follows redirects itself; refuse a page that went through or ended on a blocked host (the local
-	// Chrome of `wrangler dev` can reach localhost). The screenshot is then taken of this checked final URL.
-	const { finalUrl, redirectChain = [], status, title } = reply.meta ?? {};
-	if (!finalUrl) throw new NonRetryableError('browser_run_bad_reply: no finalUrl');
-	for (const hop of redirectChain) {
-		if (hop.url) assertFetchable(parseReplyUrl(hop.url));
-	}
+	// Chrome of `wrangler dev` can reach localhost). The screenshot then opens this final URL again; any new redirect
+	// it follows there is not checked (the screenshot reply has no `meta`).
+	const { finalUrl, redirectChain, status, title } = reply.meta ?? {};
+	if (typeof finalUrl !== 'string' || !finalUrl) throw new NonRetryableError('browser_run_bad_reply: no finalUrl');
+	for (const hopUrl of redirectHops(redirectChain)) assertFetchable(parseReplyUrl(hopUrl));
 	assertFetchable(parseReplyUrl(finalUrl));
 
 	if (typeof status === 'number' && status >= 400) {

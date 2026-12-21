@@ -463,6 +463,63 @@ describe('ProcessLink Workflow: a failed link leaves no R2 objects (#29)', () =>
 	});
 });
 
+describe('ProcessLink Workflow: remove objects runs even when mark failed fails for good', () => {
+	it('removes the R2 objects of the link although the mark failed step throws on every attempt', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-mark-failed-throws-1';
+		const url = 'https://example.com/workflow-mark-failed-throws';
+		for (const key of linkKeys(id)) await env.SCREENSHOTS.put(key, `object ${key}`);
+		await insertLink(id, url);
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url, { readPage: { error: new NonRetryableError('HTTP 404') } });
+			await m.mockStepError({ name: STEP.markFailed }, new Error('D1 unavailable'));
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		// markFailed rethrows the mark failed error after its finally block, so the instance ends errored.
+		await instance.waitForStatus('errored');
+
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+	});
+});
+
+describe('ProcessLink Workflow: replay of step results cached before #29', () => {
+	it('ends done when read page returns { title, text } without finalUrl (the first URL is used)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-replay-no-final-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-replay-no-final', {
+			readPage: { result: { title: 'Old shape', text: 'page text' } },
+		});
+
+		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
+		await expectNoResult(instance, STEP.checkFinalAddress);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe('Old shape');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+
+	it('ends done with the fallback title when fetch page (fallback) returns a plain key string (old shape)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-replay-plain-key-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-replay-plain-key', {
+			readPage: { error: new NonRetryableError('browser_run_422: conversion failed') },
+			fetchFallback: { result: `pages/${id}.html` },
+		});
+
+		expect(await stepResult(instance, STEP.convertFallback)).toEqual({ title: FALLBACK_TITLE, text: 'fallback text' });
+		await expectNoResult(instance, STEP.checkFinalAddress);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe(FALLBACK_TITLE);
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+});
+
 describe('ProcessLink Workflow: mark failed', () => {
 	it('marks the link failed with an error when reading the page fails, and still completes', async () => {
 		const fetchSpy = mockSiteverify(true);

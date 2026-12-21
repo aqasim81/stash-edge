@@ -454,6 +454,54 @@ describe('readPage()', () => {
 		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
 	});
 
+	it.each([
+		['redirectChain: null', null],
+		['redirectChain an object, not an array', { url: 'https://example.com/hop' }],
+		['a null hop', [{ url: 'https://example.com/hop' }, null]],
+		['a hop whose url is a number', [{ url: 42 }]],
+	] as const)('throws NonRetryableError browser_run_bad_reply for a reply with %s, and stores nothing', async (_label, redirectChain) => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '# Odd chain', meta: { status: 200, finalUrl: 'https://example.com/odd-chain', redirectChain } },
+		});
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/odd-chain'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message.startsWith('browser_run_bad_reply')).toBe(true);
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
+	it('skips a redirectChain hop without url and succeeds with a public finalUrl', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: {
+				markdown: '# Hop without url',
+				meta: {
+					status: 200,
+					finalUrl: 'https://example.org/end',
+					redirectChain: [{ status: 301 }, { url: 'https://example.org/end', status: 200 }],
+				},
+			},
+		});
+
+		const result = await readPage(browser, bucket(), id, 'https://example.com/hop-without-url');
+
+		expect(result.finalUrl).toBe('https://example.org/end');
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([`pages/${id}.md`]);
+	});
+
+	it('throws NonRetryableError "browser_run_bad_reply: no finalUrl" when meta.finalUrl is not a string, and stores nothing', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({ markdown: { markdown: '# Number', meta: { status: 200, finalUrl: 42 } } });
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/number-final-url'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toBe('browser_run_bad_reply: no finalUrl');
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
 	it.each(['http://127.0.0.1/', 'http://localhost/', 'ftp://example.com/file'])(
 		'refuses %s with a NonRetryableError and never calls quickAction',
 		async (url) => {
