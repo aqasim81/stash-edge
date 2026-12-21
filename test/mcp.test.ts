@@ -111,6 +111,14 @@ function spiedDb(): { db: D1Database; prepare: ReturnType<typeof vi.fn> } {
 	return { db: db as unknown as D1Database, prepare };
 }
 
+/** A D1 binding whose every statement throws, as D1 does when it is not available. */
+function throwingDb(): D1Database {
+	const fail = (): never => {
+		throw new Error('D1_ERROR: database unavailable in test');
+	};
+	return { prepare: fail, batch: fail, exec: fail, withSession: fail } as unknown as D1Database;
+}
+
 /** Finds the link row stored for a URL. */
 function findByUrl(url: string): Promise<Link | null> {
 	return env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
@@ -346,6 +354,20 @@ describe('get_link', () => {
 		expect(toolErrorText(outcome)).toContain('Not a link id.');
 		for (const [sql] of prepare.mock.calls) expect(String(sql)).not.toContain(raw);
 	});
+
+	it('a throwing DB is a tool error "Reading the link is not available right now." and logs get_failed', async () => {
+		const spies = spyOnConsole();
+		const bearer = await token();
+		// The token lives in OAUTH_KV, so a DB that throws still lets the call through to the tool.
+		const t = makeMcpTestEnv({ DB: throwingDb() });
+
+		const outcome = await mcpCall(t.env, bearer, 'get_link', { id: uniqueId() });
+
+		expect(outcome.res.status).toBe(200);
+		expect(outcome.result?.isError).toBe(true);
+		expect(toolErrorText(outcome)).toContain('Reading the link is not available right now.');
+		expect(allLoggedLines(spies).some((line) => line.event === 'get_failed')).toBe(true);
+	});
 });
 
 describe('save_link', () => {
@@ -449,6 +471,38 @@ describe('save_link', () => {
 		expect(outcome.result?.isError).toBe(true);
 		expect(toolErrorText(outcome)).toContain('Too many saves');
 		expect(await findByUrl(url)).toBeNull();
+		expect(t.send).not.toHaveBeenCalled();
+	});
+
+	it('a throwing SAVE_LIMITER is a tool error "Saving is not available right now.", logs save_failed and saves nothing', async () => {
+		const spies = spyOnConsole();
+		const bearer = await token();
+		const t = makeMcpTestEnv({ SAVE_LIMITER: fakeLimiter('throw').limiter });
+		const url = `https://example.com/mcp-limiter-down/${uniqueId()}`;
+
+		const outcome = await mcpCall(t.env, bearer, 'save_link', { url });
+
+		expect(outcome.res.status).toBe(200);
+		expect(outcome.result?.isError).toBe(true);
+		expect(toolErrorText(outcome)).toContain('Saving is not available right now.');
+		expect(allLoggedLines(spies).some((line) => line.event === 'save_failed')).toBe(true);
+		expect(await findByUrl(url)).toBeNull();
+		expect(t.send).not.toHaveBeenCalled();
+	});
+
+	it('a throwing DB on save is a tool error "Saving is not available right now.", logs save_failed and never the URL', async () => {
+		const spies = spyOnConsole();
+		const bearer = await token();
+		const t = makeMcpTestEnv({ DB: throwingDb() });
+		const url = `https://example.com/mcp-db-down/${uniqueId()}`;
+
+		const outcome = await mcpCall(t.env, bearer, 'save_link', { url });
+
+		expect(outcome.res.status).toBe(200);
+		expect(outcome.result?.isError).toBe(true);
+		expect(toolErrorText(outcome)).toContain('Saving is not available right now.');
+		expect(allLoggedLines(spies).some((line) => line.event === 'save_failed')).toBe(true);
+		expect(consoleText(spies).join('\n')).not.toContain(url);
 		expect(t.send).not.toHaveBeenCalled();
 	});
 

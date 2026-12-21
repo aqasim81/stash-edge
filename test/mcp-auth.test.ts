@@ -310,6 +310,47 @@ describe('POST /authorize: the owner signs in', () => {
 		expect(locationParams(res)?.get('code') ?? null).toBeNull();
 	});
 
+	it('asks LOGIN_LIMITER for the IP key and for the owner key login:owner', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const page = await openSignIn(t.env);
+
+		const res = await submitConsent(t.env, {
+			query: page.query,
+			password: MCP_TEST_PASSWORD,
+			handle: page.handle,
+			cookie: page.cookie,
+			ip: '203.0.113.51',
+		});
+
+		expect(res.status).toBe(302);
+		expect(t.loginLimiter.limit).toHaveBeenCalledWith({ key: '203.0.113.51' });
+		expect(t.loginLimiter.limit).toHaveBeenCalledWith({ key: 'login:owner' });
+	});
+
+	it('answers 429 with no code when LOGIN_LIMITER allows the IP but refuses login:owner (many IPs cannot guess faster)', async () => {
+		const spies = spyOnConsole();
+		const loginLimiter = fakeLimiter(true);
+		loginLimiter.limit.mockImplementation(({ key }) => Promise.resolve({ success: key !== 'login:owner' }));
+		const t = makeMcpTestEnv();
+		const page = await openSignIn(t.env);
+		const refusing: Env = { ...t.env, LOGIN_LIMITER: loginLimiter.limiter };
+
+		const res = await submitConsent(refusing, {
+			query: page.query,
+			password: MCP_TEST_PASSWORD,
+			handle: page.handle,
+			cookie: page.cookie,
+			ip: '203.0.113.52',
+		});
+
+		expect(res.status).toBe(429);
+		expect(loginLimiter.limit).toHaveBeenCalledWith({ key: '203.0.113.52' });
+		expect(loginLimiter.limit).toHaveBeenCalledWith({ key: 'login:owner' });
+		expect(locationParams(res)?.get('code') ?? null).toBeNull();
+		expect(allLoggedLines(spies).some((line) => line.event === 'login_rate_limited')).toBe(true);
+	});
+
 	it('answers 503 login_not_configured without MCP_OWNER_PASSWORD, with no code', async () => {
 		spyOnConsole();
 		const t = makeMcpTestEnv();

@@ -251,6 +251,7 @@ limiterKey)` → `{ answer, cache: 'hit' | 'miss' } | 'limited'` (throws when th
 - **Tools reuse the app code** (`saveLink`, `cachedSearch`, `normaliseUrl`, `normaliseQuery`): MCP and the page answer
   the same. Alternative: separate SQL in the tools.
 - **`LOGIN_LIMITER` 5 tries a minute per IP** on `POST /authorize`: slows password guessing. Alternative: no limiter.
+  (Review: plus a shared `login:owner` key; see Auto-decision 16.)
 
 ## Tests (written first)
 
@@ -377,6 +378,16 @@ Build (session 1, 2026-12-21):
     read JSON or SSE. `responseMode: 'json'` applies to 2026 clients.
 15. **`@modelcontextprotocol/server` pinned exactly at `2.4.0`** in `package.json` (npm wrote `^2.4.0`), as `agents`
     0.37.1 pins its peer.
+
+Review (2026-12-21):
+
+16. **`LOGIN_LIMITER` also checks one shared key `login:owner`** after the per-IP key, so many IPs that reach the same
+    Cloudflare location cannot guess faster than 5 tries a minute together (the limiter counts per location, so it
+    is not a worldwide cap). Trade-off: whoever uses up the shared tries locks the owner out of signing in for that
+    minute; acceptable for one owner until Access (milestone 12). Alternative: per IP only (guessing grows with the
+    number of IPs).
+17. **`get_link` and `save_link` catch D1 and limiter failures** (log `get_failed` / `save_failed`, tool error), as
+    `search_links` does. Alternative: let the MCP handler turn them into a JSON-RPC error.
 
 ## Review notes
 

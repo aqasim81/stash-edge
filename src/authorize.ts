@@ -50,7 +50,7 @@ async function showSignIn(request: Request, env: AuthEnv): Promise<Response> {
 }
 
 /**
- * `POST /authorize`: 503 without an owner password; 429 when `LOGIN_LIMITER` refuses the IP; "Deny" sends the client
+ * `POST /authorize`: 503 without an owner password; 429 when `LOGIN_LIMITER` refuses the IP or the owner; "Deny" sends the client
  * `access_denied`; a wrong password shows the form again (401) without using up the consent handle; the right one
  * approves the consent (handle and cookie must match, else 400 `bad_consent`) and redirects with a code. The
  * password is never logged.
@@ -60,8 +60,7 @@ async function signIn(request: Request, env: AuthEnv): Promise<Response> {
 		log('error', 'login_not_configured');
 		return json({ error: 'login_not_configured' }, 503);
 	}
-	const { success } = await env.LOGIN_LIMITER.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
-	if (!success) {
+	if (!(await loginAllowed(request, env))) {
 		log('warn', 'login_rate_limited');
 		return page(messagePage('Too many tries. Wait a minute.'), 429);
 	}
@@ -78,6 +77,17 @@ async function signIn(request: Request, env: AuthEnv): Promise<Response> {
 		return page(signInPage(description, handle, 'Wrong password.'), 401);
 	}
 	return allow(request, env, handle);
+}
+
+/**
+ * True when `LOGIN_LIMITER` allows a try from this IP and for the one owner (`login:owner`, shared by all IPs). The
+ * limiter counts per Cloudflare location, so the shared key caps tries per location, not worldwide.
+ */
+async function loginAllowed(request: Request, env: AuthEnv): Promise<boolean> {
+	const ip = await env.LOGIN_LIMITER.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
+	if (!ip.success) return false;
+	const owner = await env.LOGIN_LIMITER.limit({ key: `login:${OWNER}` });
+	return owner.success;
 }
 
 /**

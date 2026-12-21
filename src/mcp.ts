@@ -62,8 +62,13 @@ async function searchTool(env: Env, ctx: ExecutionContext, raw: string): Promise
 /** `get_link`: one saved link by its id (a UUID only; bound parameter). */
 async function getLinkTool(env: Env, id: string): Promise<ToolAnswer> {
 	if (!LINK_ID.test(id)) return toolError('Not a link id.');
-	const link = await env.DB.prepare('SELECT id, url, status, title, summary, error, created_at FROM links WHERE id = ?').bind(id).first();
-	return link ? ok(link) : toolError('No saved link has that id.');
+	try {
+		const link = await env.DB.prepare('SELECT id, url, status, title, summary, error, created_at FROM links WHERE id = ?').bind(id).first();
+		return link ? ok(link) : toolError('No saved link has that id.');
+	} catch (e) {
+		log('error', 'get_failed', { error: (e as Error).message });
+		return toolError('Reading the link is not available right now.');
+	}
 }
 
 /**
@@ -73,9 +78,14 @@ async function getLinkTool(env: Env, id: string): Promise<ToolAnswer> {
 async function saveTool(env: Env, ctx: ExecutionContext, raw: string): Promise<ToolAnswer> {
 	const url = normaliseUrl(raw);
 	if (!url) return toolError('Not a valid http or https URL.');
-	const { success } = await env.SAVE_LIMITER.limit({ key: MCP_LIMITER_KEY });
-	if (!success) return toolError('Too many saves. Wait a minute and try again.');
-	return ok(await saveLink(env, ctx, url));
+	try {
+		const { success } = await env.SAVE_LIMITER.limit({ key: MCP_LIMITER_KEY });
+		if (!success) return toolError('Too many saves. Wait a minute and try again.');
+		return ok(await saveLink(env, ctx, url));
+	} catch (e) {
+		log('error', 'save_failed', { error: (e as Error).message });
+		return toolError('Saving is not available right now.');
+	}
 }
 
 /** A new MCP server named `stash` with the three tools; one per request (stateless). */
