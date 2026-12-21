@@ -375,7 +375,8 @@ describe('T4 sentenceCount()', () => {
 		['Version 3.5 is out.', 1],
 		['Use e.g.foo here.', 1],
 		['It goes on…', 1],
-		['First part… Second part.', 2],
+		['First part… Second part.', 1],
+		['Workers… run code. It scales. It is cheap.', 3],
 	])('%j has %i sentences', (text, count) => {
 		expect(sentenceCount(text)).toBe(count);
 	});

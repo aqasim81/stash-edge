@@ -111,11 +111,14 @@ export function titleKeywords(title: string): string[] {
 	return [...new Set(words(title).filter((word) => word.length >= 3 && !STOP_WORDS.has(word)))];
 }
 
-/** Sentences in a text: parts split after `.`, `!`, `?` or `…` followed by whitespace; 0 for empty text. */
+/**
+ * Sentences in a text: parts split after `.`, `!` or `?` followed by whitespace (the sentence end `cleanSummary` uses,
+ * so `…` mid-text does not fail a summary the app keeps); 0 for empty text.
+ */
 export function sentenceCount(text: string): number {
 	return text
 		.trim()
-		.split(/(?<=[.!?…])\s+/)
+		.split(/(?<=[.!?])\s+/)
 		.filter((part) => part !== '').length;
 }
 

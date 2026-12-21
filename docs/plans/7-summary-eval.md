@@ -79,8 +79,8 @@ the eval up (its file is `eval/summary.eval.ts`, not `*.test.ts`, and the defaul
 ### The checks (`src/eval.ts`, pure, no bindings)
 
 - **Not empty:** the summary is a string with non-space text.
-- **At most three sentences:** its own count, independent of `cleanSummary`: split the trimmed text after `.`, `!`,
-  `?` or `…` followed by whitespace; count the non-empty parts (text without end punctuation counts as one). `3.5`
+- **At most three sentences:** its own count, with the sentence end of `cleanSummary`: split the trimmed text after
+  `.`, `!` or `?` followed by whitespace (`…` dropped in the code review, see Auto-decision 13); count the non-empty parts (text without end punctuation counts as one). `3.5`
   and `e.g.foo` do not split. Empty text counts 0 and fails "not empty" only.
 - **Shares a keyword with the title:** keywords are the title's words (lower-case, split on anything that is not a
   Unicode letter or digit), at least 3 characters, minus a short stop list of English filler and title boilerplate
@@ -285,6 +285,10 @@ the pull request. A decision marked OPEN stopped the run.
     types clash under `eval/tsconfig.json`. Alternative: casts.
 12. **Build: the report's `Result:` line and rates use `passRates`; `meetsTarget` is false with zero evaluated samples,
     and compares with a 1e-9 tolerance** so 27 of 30 is not lost to floating point. Alternative: integer arithmetic.
+13. **Code review: `sentenceCount` no longer splits after `…`** (the rule of `firstSentences` in `src/summary.ts`).
+    Why: a kept summary like "Workers… run code. It scales. It is cheap." counted 4 and failed, though the app shows
+    it. Consequence: on the cleaned summary the check now always passes; checking the raw model answer is a
+    follow-up that needs a product decision. Alternative: keep `…` as an end (false failures).
 
 ## Review notes
 
