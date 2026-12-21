@@ -27,7 +27,9 @@
 	},
 	"dependencies": {
 		"@cloudflare/ai-chat": "^0.13.0",
+		"@cloudflare/workers-oauth-provider": "^1.5.0",
 		"@modelcontextprotocol/client": "^2.4.0",
+		"@modelcontextprotocol/server": "2.4.0",
 		"agents": "^0.37.1",
 		"ai": "^7.1.16",
 		"zod": "^4.6.7"

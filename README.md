@@ -23,7 +23,7 @@ flowchart LR
     WF --> D1
     WF -->|RPC notify| AG[StashAgent: Durable Object per owner]
     AG -->|Hibernatable WebSocket: live status + chat| U
-    MCP[MCP client e.g. Claude] -->|/mcp| AG
+    MCP[MCP client e.g. Claude] -->|/mcp, OAuth bearer token| W
     U -->|GET /api/search| W
     W --> KV[(KV cache)] --> V
     W -.->|ctx.waitUntil| AE[(Analytics Engine)]
@@ -76,7 +76,7 @@ The short version; the full log is in [PROGRESS.md](PROGRESS.md#decisions-log).
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars          # Turnstile test secret
+cp .dev.vars.example .dev.vars          # Turnstile test secret; add MCP_OWNER_PASSWORD=<any test password> for /mcp
 npx wrangler d1 migrations apply my-stash --local
 npm run dev
 ```
@@ -87,6 +87,38 @@ npm run dev
 | `npm test -- --run` | tests                  |
 | `npm run check`     | types, lint and format |
 | `npm run eval`      | AI summary evaluation  |
+
+## Connect an MCP client
+
+Stash is also a remote MCP server (Agents SDK, Streamable HTTP) at
+`https://stash-edge.aqasim81.workers.dev/mcp`, so Claude or any other MCP client can use your stash. It has three
+tools:
+
+| Tool                  | What it does                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| `search_links(query)` | searches the saved links by meaning (the same cached search as the page)           |
+| `get_link(id)`        | reads one saved link: URL, status, title, summary                                  |
+| `save_link(url)`      | saves a link; the page shows it go from `queued` to `done` like any other new link |
+
+The endpoint is protected by its own OAuth 2.1 (Cloudflare's Workers OAuth Provider in the same Worker). When a client
+connects, a browser opens the Stash sign-in page; sign in with the owner password (the Worker secret
+`MCP_OWNER_PASSWORD`) and press Allow. Tokens last an hour and refresh themselves.
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http stash https://stash-edge.aqasim81.workers.dev/mcp
+```
+
+Then run `/mcp` in Claude Code, pick `stash`, choose Authenticate and sign in.
+
+**Claude.ai:** Settings → Connectors → Add custom connector, paste the same URL, then Connect and sign in.
+
+**MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport Streamable HTTP, the same URL.
+
+Example prompts: "Search my stash for storage prices", "Save https://developers.cloudflare.com/agents/ to my stash",
+"Get the first link from that search". Titles and summaries come from other sites; the tool descriptions tell the
+model they are data, not instructions.
 
 ## Deploy
 

@@ -55,7 +55,11 @@ type Bindings = {
 type Environment = Bindings & { name?: string; previews?: Bindings };
 
 /** The parts of `wrangler.jsonc` these tests read. */
-type WranglerConfig = Bindings & { name?: string; env?: { production?: Environment; staging?: Environment } };
+type WranglerConfig = Bindings & {
+	name?: string;
+	assets?: { run_worker_first?: unknown };
+	env?: { production?: Environment; staging?: Environment };
+};
 
 /** The production D1 id (the live database). */
 const PROD_DB_ID = '596503a5-2c20-4867-a2e3-7afa6a5982ee';
@@ -77,6 +81,12 @@ function cache(b: Bindings | undefined): KvEntry | undefined {
 /** The production KV namespace id, read from the config (empty when it is missing, so the list never holds undefined). */
 const PROD_CACHE_ID = cache(production)?.id ?? '';
 
+/** The KV namespace `stash-oauth` (OAuth clients, grants, token hashes), production and top level (#9). */
+const PROD_OAUTH_KV_ID = '4ea263aac34347f9a89449e2a9e23535';
+
+/** The KV namespace `stash-oauth-staging`, staging and staging previews (#9). */
+const STAGING_OAUTH_KV_ID = 'dc2d952266fa474ea9579c771615ddf0';
+
 /** Every production id or name; none may appear as a value in a staging previews block. */
 const PROD_VALUES = [
 	PROD_DB_ID,
@@ -94,6 +104,9 @@ const PROD_VALUES = [
 	'stash-search',
 	'stash-cache',
 	...(PROD_CACHE_ID ? [PROD_CACHE_ID] : []),
+	// #9: the production OAuth KV namespace and the production LOGIN_LIMITER namespace.
+	PROD_OAUTH_KV_ID,
+	'1009',
 ];
 
 /** Returns the D1 entry bound as `DB`. */
@@ -141,10 +154,19 @@ function leafValues(value: unknown): string[] {
 }
 
 describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
-	// CHAT_LIMITER: #8.
-	const expected = ['CHAT_LIMITER', 'DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'REINDEX_LIMITER', 'SAVE_LIMITER', 'SEARCH_LIMITER'];
+	// CHAT_LIMITER: #8. LOGIN_LIMITER: #9.
+	const expected = [
+		'CHAT_LIMITER',
+		'DB',
+		'LINKS_QUEUE',
+		'LOGIN_LIMITER',
+		'PROCESS_LINK',
+		'REINDEX_LIMITER',
+		'SAVE_LIMITER',
+		'SEARCH_LIMITER',
+	];
 
-	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
+	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, LOGIN_LIMITER, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
 		expect(bindingNames(config)).toEqual(expected);
 	});
 
@@ -444,18 +466,20 @@ describe('wrangler.jsonc: SEARCH_LIMITER and REINDEX_LIMITER rate limiters (#35)
 		expect(production?.ratelimits).toEqual(config.ratelimits);
 	});
 
-	it("the four limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8)", () => {
+	it("the five limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8, LOGIN_LIMITER #9)", () => {
 		for (const [label, b] of blocks) {
-			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER'].map((name) => namedLimiter(b, name)?.namespace_id);
+			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER', 'LOGIN_LIMITER'].map(
+				(name) => namedLimiter(b, name)?.namespace_id,
+			);
 			for (const id of ids) expect(id, `${label}: a limiter has no namespace_id`).toEqual(expect.any(String));
-			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(4);
+			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(5);
 		}
 	});
 
-	it('no production limiter id (1001, 1003, 1005, 1007) appears in previews', () => {
+	it('no production limiter id (1001, 1003, 1005, 1007, 1009) appears in previews', () => {
 		const ids = (previews?.ratelimits ?? []).map((r) => r.namespace_id);
-		expect(ids.length).toBe(4);
-		for (const prod of ['1001', '1003', '1005', '1007']) expect(ids).not.toContain(prod);
+		expect(ids.length).toBe(5);
+		for (const prod of ['1001', '1003', '1005', '1007', '1009']) expect(ids).not.toContain(prod);
 	});
 });
 
@@ -520,5 +544,64 @@ describe('wrangler.jsonc: CHAT_LIMITER, 5 questions a minute per owner (#8)', ()
 		expect(namedLimiter(production, 'CHAT_LIMITER')?.namespace_id).toBe('1007');
 		expect(namedLimiter(staging, 'CHAT_LIMITER')?.namespace_id).toBe('1008');
 		expect(namedLimiter(previews, 'CHAT_LIMITER')?.namespace_id).toBe('1008');
+	});
+});
+
+/** Returns the KV namespace bound as `OAUTH_KV` (#9). */
+function oauthKv(b: Bindings | undefined): KvEntry | undefined {
+	return b?.kv_namespaces?.find((k) => k.binding === 'OAUTH_KV');
+}
+
+describe('wrangler.jsonc: OAUTH_KV, the OAuth provider storage of the MCP server (#9)', () => {
+	const previews = staging?.previews;
+
+	it('the top level and production bind OAUTH_KV to stash-oauth (4ea263aa...)', () => {
+		expect(oauthKv(config)?.id).toBe(PROD_OAUTH_KV_ID);
+		expect(oauthKv(production)?.id).toBe(PROD_OAUTH_KV_ID);
+	});
+
+	it('production kv_namespaces still equal the top level (a bare deploy changes nothing)', () => {
+		expect(production?.kv_namespaces).toEqual(config.kv_namespaces);
+	});
+
+	it('staging and staging previews bind OAUTH_KV to stash-oauth-staging (dc2d9522...)', () => {
+		expect(oauthKv(staging)?.id).toBe(STAGING_OAUTH_KV_ID);
+		expect(oauthKv(previews)?.id).toBe(STAGING_OAUTH_KV_ID);
+	});
+
+	it('the production OAUTH_KV id and the LOGIN_LIMITER namespace 1009 are in PROD_VALUES, so previews cannot hold them', () => {
+		expect(PROD_VALUES).toContain(PROD_OAUTH_KV_ID);
+		expect(PROD_VALUES).toContain('1009');
+		expect(leafValues(previews)).not.toContain(PROD_OAUTH_KV_ID);
+	});
+});
+
+describe('wrangler.jsonc: LOGIN_LIMITER, 5 sign-in tries a minute per IP (#9)', () => {
+	const previews = staging?.previews;
+
+	it('allows 5 a minute (simple { limit: 5, period: 60 }) in every block', () => {
+		for (const [label, b] of [
+			['top level', config],
+			['production', production],
+			['staging', staging],
+			['previews', previews],
+		] as const) {
+			expect(namedLimiter(b, 'LOGIN_LIMITER')?.simple, label).toEqual({ limit: 5, period: 60 });
+		}
+	});
+
+	it('is namespace 1009 at the top level and in production, 1010 in staging and previews', () => {
+		expect(namedLimiter(config, 'LOGIN_LIMITER')?.namespace_id).toBe('1009');
+		expect(namedLimiter(production, 'LOGIN_LIMITER')?.namespace_id).toBe('1009');
+		expect(namedLimiter(staging, 'LOGIN_LIMITER')?.namespace_id).toBe('1010');
+		expect(namedLimiter(previews, 'LOGIN_LIMITER')?.namespace_id).toBe('1010');
+	});
+});
+
+describe('wrangler.jsonc: the Worker answers the MCP and OAuth paths before Static Assets (#9)', () => {
+	it('run_worker_first has /api/*, /mcp, /authorize, /oauth/* and /.well-known/*', () => {
+		const paths = config.assets?.run_worker_first;
+		expect(Array.isArray(paths)).toBe(true);
+		expect(paths).toEqual(expect.arrayContaining(['/api/*', '/mcp', '/authorize', '/oauth/*', '/.well-known/*']));
 	});
 });

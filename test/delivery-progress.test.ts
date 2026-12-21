@@ -206,3 +206,12 @@ describe('PROGRESS.md: the preview live-feed limit and the P1 check of fu8 (#38)
 		expect(lines.length).toBeGreaterThan(0);
 	});
 });
+
+describe('PROGRESS.md: the remote MCP server (#9)', () => {
+	it('the Demo script has an MCP step naming /mcp', () => {
+		const demo = section(progress, 'Demo script (fill in as milestones land)');
+		expect(demo, 'no ## Demo script heading').not.toBe('');
+		const lines = demo.split('\n').filter((l) => l.includes('/mcp'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});

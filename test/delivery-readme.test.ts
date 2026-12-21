@@ -28,3 +28,31 @@ describe('README: live URL, deploy and previews', () => {
 		expect(previews).toContain('pr-<n>');
 	});
 });
+
+describe('README: how to connect an MCP client (#9)', () => {
+	const connect = section(readme, 'Connect an MCP client');
+
+	it('has a ## Connect an MCP client section', () => {
+		expect(connect, 'no ## Connect an MCP client heading').not.toBe('');
+	});
+
+	it('names the /mcp URL of the live Worker', () => {
+		expect(connect).toContain('https://stash-edge.aqasim81.workers.dev/mcp');
+	});
+
+	it('shows how to add it to Claude Code with claude mcp add --transport http', () => {
+		expect(connect).toContain('claude mcp add --transport http');
+	});
+
+	it.each(['search_links', 'get_link', 'save_link'])('names the tool %s', (tool) => {
+		expect(connect).toContain(tool);
+	});
+
+	it('gives an example prompt that talks to "my stash"', () => {
+		expect(connect).toMatch(/["“][^"”\n]*my stash[^"”\n]*["”]/i);
+	});
+
+	it('says sign-in uses the owner password', () => {
+		expect(connect).toMatch(/password/i);
+	});
+});
