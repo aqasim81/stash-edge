@@ -20,6 +20,8 @@ const STEP = {
 	checkFinalAddress: 'check final address',
 	paceBrowserRun: 'pace browser run',
 	screenshot: 'screenshot',
+	summarise: 'summarise',
+	summariseFallback: 'summarise (fallback)',
 	markDone: 'mark done',
 	markFailed: 'mark failed',
 	removeObjects: 'remove objects',
@@ -36,7 +38,12 @@ type StepMocks = {
 	convertFallback?: StepMock;
 	checkFinalAddress?: StepMock;
 	screenshot?: StepMock;
+	summarise?: StepMock;
+	summariseFallback?: StepMock;
 };
+
+/** The summary the summary steps return by default (an object, never a bare null: Miniflare needs a truthy mock). */
+const DEFAULT_SUMMARY = { summary: 'A summary.' };
 
 /** The modifier passed to `instance.modify()`. */
 type Modifier = Parameters<Parameters<Awaited<ReturnType<typeof introspectWorkflowInstance>>['modify']>[0]>[0];
@@ -64,6 +71,8 @@ async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: Ste
 		[STEP.convertFallback, mocks.convertFallback ?? { result: { title: FALLBACK_TITLE, text: 'fallback text' } }],
 		[STEP.checkFinalAddress, mocks.checkFinalAddress ?? { result: 'final.example' }],
 		[STEP.screenshot, mocks.screenshot ?? { result: `screenshots/${id}.jpg` }],
+		[STEP.summarise, mocks.summarise ?? { result: DEFAULT_SUMMARY }],
+		[STEP.summariseFallback, mocks.summariseFallback ?? { result: DEFAULT_SUMMARY }],
 	];
 	for (const [name, mock] of all) {
 		if ('error' in mock) await m.mockStepError({ name }, mock.error);
@@ -136,7 +145,7 @@ describe('ProcessLink Workflow: success', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, mark done', async () => {
+	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, summarise, mark done', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-step-names-1';
 		const url = 'https://example.com/workflow-step-names';
@@ -147,8 +156,12 @@ describe('ProcessLink Workflow: success', () => {
 		await stepResult(instance, STEP.checkAddress);
 		expect(await stepResult(instance, STEP.readPage)).toEqual({ title: 'T', text: 'page text', finalUrl: url });
 		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
+		expect(await stepResult(instance, STEP.summarise)).toEqual(DEFAULT_SUMMARY);
 		await stepResult(instance, STEP.markDone);
-		expect((await getLink(id))?.title).not.toBe(FALLBACK_TITLE);
+		await expectNoResult(instance, STEP.summariseFallback);
+		const link = await getLink(id);
+		expect(link?.title).not.toBe(FALLBACK_TITLE);
+		expect(link?.summary).toBe(DEFAULT_SUMMARY.summary);
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
@@ -571,5 +584,122 @@ describe('ProcessLink Workflow: mark failed', () => {
 		expect(link?.error).toEqual(expect.any(String));
 		expect(link?.error).not.toBe('');
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
+describe('ProcessLink Workflow: an empty or failed summary does not fail the link (#5)', () => {
+	it('stores the summary of the summarise step with the title and screenshot key; summarise (fallback) never runs', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-summary-saved-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-saved', {
+			summarise: { result: { summary: 'Text.' } },
+			summariseFallback: { result: { summary: 'Fallback text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: 'Text.' });
+		await expectNoResult(instance, STEP.summariseFallback);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBe('Text.');
+		expect(link?.title).toBe('T');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('runs summarise (fallback) when summarise returns { summary: null }, and stores its text', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-summary-empty-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-empty', {
+			summarise: { result: { summary: null } },
+			summariseFallback: { result: { summary: 'Fallback text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: null });
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: 'Fallback text.' });
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBe('Fallback text.');
+		expect(link?.title).toBe('T');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+	});
+
+	it('ends done with summary NULL and error NULL when summarise and summarise (fallback) both return { summary: null }', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-summary-empty-both-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-empty-both', {
+			summarise: { result: { summary: null } },
+			summariseFallback: { result: { summary: null } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: null });
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: null });
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBeNull();
+		expect(link?.title).toBe('T');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+	});
+
+	it('runs summarise (fallback) when summarise fails for good, and stores its text', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-summary-fallback-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-fallback', {
+			summarise: { error: new Error('AiGatewayError: 3040: out of capacity') },
+			summariseFallback: { result: { summary: 'Fallback text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summariseFallback)).toEqual({ summary: 'Fallback text.' });
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBe('Fallback text.');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends done with summary NULL and error NULL when both summary steps fail, and logs summary_failed with the linkId and the error', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-summary-failed-1';
+
+		await using _instance = await runLink(id, 'https://example.com/workflow-summary-failed', {
+			summarise: { error: new Error('AiGatewayError: 3036: daily neurons used up') },
+			summariseFallback: { error: new Error('AiGatewayError: 3036: fallback neurons used up') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBeNull();
+		expect(link?.error).toBeNull();
+		expect(link?.title).toBe('T');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'summary_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].linkId).toBe(id);
+		expect(failed[0].error).toEqual(expect.stringContaining('fallback neurons used up'));
+		expect(allLoggedLines(spies).some((line) => line.event === 'link_failed')).toBe(false);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends failed when screenshot fails, and neither summary step runs (no AI spend on a failed link)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-summary-no-spend-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-summary-no-spend', {
+			screenshot: { error: new NonRetryableError('browser_run_422: navigation timeout') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.summary).toBeNull();
+		await expectNoResult(instance, STEP.summarise);
+		await expectNoResult(instance, STEP.summariseFallback);
 	});
 });

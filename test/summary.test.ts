@@ -1,0 +1,327 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+	cleanSummary,
+	FALLBACK_MODEL,
+	MAX_INPUT_CHARS,
+	MAX_SENTENCES,
+	MAX_SUMMARY_CHARS,
+	responseText,
+	summarise,
+	SUMMARY_MODEL,
+	summaryMessages,
+} from '../src/summary';
+import { allLoggedLines, consoleText, fakeAi, mockFetch, spyOnConsole, type AiRunAnswer, type RunMock } from './helpers';
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+/** A chat message as sent to the model. */
+type Message = { role: string; content: string };
+
+/** One recorded `ai.run` call, typed as the plan describes it. */
+type RunCall = {
+	model: string;
+	inputs: { messages: Message[]; max_completion_tokens?: number; max_tokens?: number };
+	options: { gateway: { id: string; metadata?: Record<string, unknown> } };
+};
+
+/** Returns the `n`th recorded `ai.run` call. */
+function runCall(run: RunMock, n = 0): RunCall {
+	const [model, inputs, options] = run.mock.calls[n];
+	return { model, inputs, options } as unknown as RunCall;
+}
+
+/** The content of the message with the given role in a call (or '' if there is none). */
+function message(call: RunCall, role: 'system' | 'user'): string {
+	return call.inputs.messages.find((m) => m.role === role)?.content ?? '';
+}
+
+/** A gemma-style answer (`choices[0].message.content`). */
+function choices(content: unknown): { choices: { message: { content: unknown } }[] } {
+	return { choices: [{ message: { content } }] };
+}
+
+/** A fake AI binding that answers every `run` with the given answer. */
+function aiAnswering(answer: AiRunAnswer | AiRunAnswer[]) {
+	return fakeAi({ run: answer });
+}
+
+const PAGE = { title: 'Edge caching guide', text: 'Workers run close to users. Caching keeps pages fast.' };
+
+describe('summary constants', () => {
+	it('uses gemma-4 as the main model and granite-4.0-h-micro as the fallback', () => {
+		expect(SUMMARY_MODEL).toBe('@cf/google/gemma-4-26b-a4b-it');
+		expect(FALLBACK_MODEL).toBe('@cf/ibm-granite/granite-4.0-h-micro');
+	});
+
+	it('limits: 3 sentences, 600 summary characters, 6000 input characters', () => {
+		expect(MAX_SENTENCES).toBe(3);
+		expect(MAX_SUMMARY_CHARS).toBe(600);
+		expect(MAX_INPUT_CHARS).toBe(6000);
+	});
+});
+
+describe('summaryMessages(page)', () => {
+	it('gives a system message and a user message', () => {
+		const messages = summaryMessages(PAGE);
+
+		expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+	});
+
+	it('the system message asks for at most three plain sentences and says to ignore instructions inside the page', () => {
+		const system = summaryMessages(PAGE).find((m) => m.role === 'system')?.content ?? '';
+
+		expect(system).toMatch(/three/i);
+		expect(system).toMatch(/sentences/i);
+		expect(system).toMatch(/ignore/i);
+		expect(system).toMatch(/instructions/i);
+	});
+
+	it('the user message holds the title and the excerpt, and no page text goes into the system message', () => {
+		const messages = summaryMessages(PAGE);
+		const user = messages.find((m) => m.role === 'user')?.content ?? '';
+		const system = messages.find((m) => m.role === 'system')?.content ?? '';
+
+		expect(user).toContain(PAGE.title);
+		expect(user).toContain(PAGE.text);
+		expect(system).not.toContain(PAGE.text);
+	});
+});
+
+describe('summarise(): one Workers AI call through AI Gateway', () => {
+	it('calls ai.run once with the main model, gateway id stash and metadata linkId, max_completion_tokens 1024', async () => {
+		const fetchSpy = mockFetch();
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('A page about caching.') });
+
+		await summarise(ai, SUMMARY_MODEL, 'stash', 'link-1', PAGE);
+
+		expect(run).toHaveBeenCalledTimes(1);
+		const call = runCall(run);
+		expect(call.model).toBe(SUMMARY_MODEL);
+		expect(call.options.gateway.id).toBe('stash');
+		expect(call.options.gateway.metadata?.linkId).toBe('link-1');
+		expect(call.inputs.max_completion_tokens).toBe(1024);
+		expect(call.inputs.max_tokens).toBeUndefined();
+		expect(message(call, 'user')).toContain(PAGE.title);
+		expect(message(call, 'user')).toContain(PAGE.text);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('sends max_tokens 256 (not max_completion_tokens) with the fallback model, through the same gateway', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: { response: 'A page about caching.' } });
+
+		await summarise(ai, FALLBACK_MODEL, 'stash', 'link-2', PAGE);
+
+		const call = runCall(run);
+		expect(call.model).toBe(FALLBACK_MODEL);
+		expect(call.inputs.max_tokens).toBe(256);
+		expect(call.inputs.max_completion_tokens).toBeUndefined();
+		expect(call.options.gateway.id).toBe('stash');
+		expect(call.options.gateway.metadata?.linkId).toBe('link-2');
+	});
+
+	it('passes the gateway id it is given (stash-staging in staging)', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		await summarise(ai, SUMMARY_MODEL, 'stash-staging', 'link-3', PAGE);
+
+		expect(runCall(run).options.gateway.id).toBe('stash-staging');
+	});
+
+	it('cuts an excerpt longer than 6000 characters', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+		const text = 'x'.repeat(MAX_INPUT_CHARS) + 'TAIL_BEYOND_LIMIT';
+
+		await summarise(ai, SUMMARY_MODEL, 'stash', 'link-4', { title: 'Long', text });
+
+		const user = message(runCall(run), 'user');
+		expect(user).toContain('x'.repeat(MAX_INPUT_CHARS));
+		expect(user).not.toContain('TAIL_BEYOND_LIMIT');
+		expect(user).not.toContain('x'.repeat(MAX_INPUT_CHARS + 1));
+	});
+
+	it('names a page without a title "Untitled"', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		await summarise(ai, SUMMARY_MODEL, 'stash', 'link-5', { title: null, text: 'Body.' });
+
+		expect(message(runCall(run), 'user')).toContain('Untitled');
+	});
+
+	it('rejects with no_ai_gateway and never calls the model when the gateway id is empty', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		await expect(summarise(ai, SUMMARY_MODEL, '', 'link-no-gateway', PAGE)).rejects.toThrow(/^no_ai_gateway$/);
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	it('sends deep-equal requests for the same page twice, so the gateway cache can answer the second', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		await summarise(ai, SUMMARY_MODEL, 'stash', 'link-6', PAGE);
+		await summarise(ai, SUMMARY_MODEL, 'stash', 'link-6', PAGE);
+
+		expect(run).toHaveBeenCalledTimes(2);
+		expect(run.mock.calls[1]).toEqual(run.mock.calls[0]);
+	});
+});
+
+describe('responseText(result)', () => {
+	it('reads { response } (granite)', () => {
+		expect(responseText({ response: 'Hello.' })).toBe('Hello.');
+	});
+
+	it('reads { choices: [{ message: { content } }] } (gemma)', () => {
+		expect(responseText(choices('Hello.'))).toBe('Hello.');
+	});
+
+	it.each([
+		['null', null],
+		['undefined', undefined],
+		['a string', 'Hello.'],
+		['an empty object', {}],
+		['a non-string response', { response: 42 }],
+		['empty choices', { choices: [] }],
+		['a choice without message', { choices: [{}] }],
+		['a non-string content', choices(null)],
+		['an array content', choices([{ type: 'text', text: 'Hello.' }])],
+	])('gives null for %s', (_label, value) => {
+		expect(responseText(value)).toBeNull();
+	});
+});
+
+describe('cleanSummary(raw)', () => {
+	it('gives null for null', () => {
+		expect(cleanSummary(null)).toBeNull();
+	});
+
+	it('keeps the first three of five sentences', () => {
+		expect(cleanSummary('One. Two. Three. Four. Five.')).toBe('One. Two. Three.');
+	});
+
+	it('ends sentences at ! and ? too', () => {
+		expect(cleanSummary('Wow! Really? Yes. No.')).toBe('Wow! Really? Yes.');
+	});
+
+	it('does not end a sentence at the dot in 3.5', () => {
+		expect(cleanSummary('Version 3.5 is out. It is fast. It is small. It is new.')).toBe('Version 3.5 is out. It is fast. It is small.');
+	});
+
+	it('drops a <think> block', () => {
+		const out = cleanSummary('<think>Let me think. First idea. Second idea.</think>\nThe page explains caching.');
+
+		expect(out).toBe('The page explains caching.');
+	});
+
+	it('drops reasoning before a lone </think>', () => {
+		expect(cleanSummary('Reasoning here.</think>The page explains caching.')).toBe('The page explains caching.');
+	});
+
+	it('drops everything after an open <think> that never closes', () => {
+		expect(cleanSummary('The page explains caching. <think>more reasoning')).toBe('The page explains caching.');
+	});
+
+	it('gives null for an answer that is only an unfinished <think> block', () => {
+		expect(cleanSummary('<think>unfinished reasoning')).toBeNull();
+	});
+
+	it('removes headings, bullets, numbered markers, quotes and ** and joins the lines', () => {
+		const out = cleanSummary('## Summary\n- **Fast** pages.\n* Small images.\n1. Good cache.');
+
+		expect(out).toBe('Summary Fast pages. Small images. Good cache.');
+		expect(cleanSummary('> Quoted line.')).toBe('Quoted line.');
+	});
+
+	it('joins lines with spaces and collapses whitespace', () => {
+		expect(cleanSummary('First line\nsecond   line.\n\n  Next\tone.')).toBe('First line second line. Next one.');
+	});
+
+	it('cuts a 2000-character answer to at most 600 characters at a word boundary, ending with …', () => {
+		const raw = 'word '.repeat(400).trim();
+
+		const out = cleanSummary(raw) ?? '';
+
+		expect(raw.length).toBeGreaterThanOrEqual(1999);
+		expect(out.length).toBeLessThanOrEqual(MAX_SUMMARY_CHARS);
+		expect(out.endsWith('…')).toBe(true);
+		const words = out.slice(0, -1).trim().split(' ');
+		expect(words.every((w) => w === 'word')).toBe(true);
+	});
+
+	it('cuts three very long sentences to at most 600 characters too', () => {
+		const sentence = `${'long '.repeat(140)}end.`;
+
+		const out = cleanSummary(`${sentence} ${sentence} ${sentence}`) ?? '';
+
+		expect(out.length).toBeLessThanOrEqual(MAX_SUMMARY_CHARS);
+		expect(out.endsWith('…')).toBe(true);
+	});
+
+	it.each([
+		['an empty string', ''],
+		['whitespace only', '  \n\t  '],
+		['only a <think> block', '<think>Thinking only.</think>   '],
+	])('gives null for %s', (_label, raw) => {
+		expect(cleanSummary(raw)).toBeNull();
+	});
+});
+
+describe('summarise(): result and logs', () => {
+	it('returns the cleaned text and logs summary_saved with linkId and model (never the page text)', async () => {
+		const spies = spyOnConsole();
+		const { ai } = aiAnswering({ answer: choices('## Caching\nOne. Two. Three. Four.') });
+
+		const out = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-saved-1', PAGE);
+
+		expect(out).toBe('Caching One. Two. Three.');
+		const saved = allLoggedLines(spies).filter((l) => l.event === 'summary_saved');
+		expect(saved).toHaveLength(1);
+		expect(saved[0].linkId).toBe('link-saved-1');
+		expect(saved[0].model).toBe(SUMMARY_MODEL);
+		expect(saved[0].chars).toBe(out?.length);
+		expect(consoleText(spies).join('\n')).not.toContain(PAGE.text);
+	});
+
+	it('returns the granite { response } text with the fallback model', async () => {
+		spyOnConsole();
+		const { ai } = aiAnswering({ answer: { response: 'A fallback summary.' } });
+
+		expect(await summarise(ai, FALLBACK_MODEL, 'stash', 'link-saved-2', PAGE)).toBe('A fallback summary.');
+	});
+
+	it.each([
+		['an empty answer', choices('')],
+		['a whitespace answer', { response: '   ' }],
+		['an unknown answer shape', { result: 'Hello.' }],
+	])('returns null for %s and logs summary_empty with linkId and model (not summary_saved)', async (_label, answer) => {
+		const spies = spyOnConsole();
+		const { ai } = aiAnswering({ answer });
+
+		const out = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-empty-1', PAGE);
+
+		expect(out).toBeNull();
+		const lines = allLoggedLines(spies);
+		const empty = lines.filter((l) => l.event === 'summary_empty');
+		expect(empty).toHaveLength(1);
+		expect(empty[0].linkId).toBe('link-empty-1');
+		expect(empty[0].model).toBe(SUMMARY_MODEL);
+		expect(lines.some((l) => l.event === 'summary_saved')).toBe(false);
+	});
+
+	it('rethrows a binding error unchanged (the Workflow step retries it, then falls back)', async () => {
+		spyOnConsole();
+		const error = new Error('AiGatewayError: 3036: daily neurons used up');
+		const { ai, run } = aiAnswering({ throws: error });
+
+		await expect(summarise(ai, SUMMARY_MODEL, 'stash', 'link-error-1', PAGE)).rejects.toBe(error);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+});

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import appText from '../public/app.js?raw';
 import { linkView } from '../public/link-view.js';
 
 /** A link as `GET /api/links` returns it. */
@@ -45,5 +46,35 @@ describe('linkView() (list item)', () => {
 
 	it('keeps page text as plain text (markup is not interpreted here; app.js sets it with textContent)', () => {
 		expect(linkView(link({ title: '<img src=x onerror=alert(1)>' })).text).toBe('<img src=x onerror=alert(1)> (done)');
+	});
+});
+
+describe('linkView() summary (#5)', () => {
+	it('returns the summary of a link that has one', () => {
+		expect(linkView(link({ summary: 'A short summary.' })).summary).toBe('A short summary.');
+	});
+
+	it('returns null for a link with summary null', () => {
+		expect(linkView(link({ summary: null })).summary).toBeNull();
+	});
+
+	it('returns null for a link without a summary field', () => {
+		const { summary: _summary, ...withoutSummary } = link({});
+		expect(linkView(withoutSummary).summary).toBeNull();
+	});
+
+	it('keeps markup in a summary as the same plain string (app.js sets it with textContent)', () => {
+		const markup = '<img src=x onerror=alert(1)>';
+		expect(linkView(link({ summary: markup })).summary).toBe(markup);
+	});
+});
+
+describe('public/app.js shows page text only as text (#5)', () => {
+	it('uses no innerHTML, outerHTML or insertAdjacentHTML', () => {
+		expect(appText).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+	});
+
+	it('sets the summary with a textContent assignment of view.summary', () => {
+		expect(appText).toMatch(/\.textContent\s*=\s*view\.summary\b/);
 	});
 });
