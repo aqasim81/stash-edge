@@ -1226,3 +1226,34 @@ describe('ProcessLink Workflow: a Guardrails block (2016/2017) of the embedding 
 		await expectNoResult(instance, STEP.embedTitleOnly);
 	});
 });
+
+describe('ProcessLink Workflow: an instance whose row is gone writes nothing (#41 review)', () => {
+	it('ends complete after mark processing finds no row, logs link_gone and runs no screenshot, index, mark done or notify processing', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		// No insertLink: the link was queued again under a new id (requeueStaleLink), so this id has no row.
+		const id = 'workflow-row-gone-1';
+		const url = 'https://example.com/workflow-row-gone';
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url);
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		await instance.waitForStatus('complete');
+
+		expect(await stepResult(instance, STEP.markProcessing)).toEqual({ gone: true });
+		await expectNoResult(instance, STEP.notifyProcessing);
+		await expectNoResult(instance, STEP.screenshot);
+		await expectNoResult(instance, STEP.index);
+		await expectNoResult(instance, STEP.markDone);
+		await expectNoResult(instance, STEP.markFailed);
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+		expect(await getLink(id)).toBeNull();
+		const gone = allLoggedLines(spies).filter((line) => line.event === 'link_gone');
+		expect(gone.length).toBeGreaterThan(0);
+		expect(gone[0].linkId).toBe(id);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+});

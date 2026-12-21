@@ -115,9 +115,16 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 		// Set once `index` returned (also from its cached result on replay): a failure after it removes the vector.
 		let indexed = false;
 		try {
-			await step.do('mark processing', async () => {
-				await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
+			const marked = await step.do('mark processing', async () => {
+				const { meta } = await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
+				return { gone: meta.changes === 0 };
 			});
+			// No row with this id: the link was queued again under a new id (or removed), so this instance writes nothing.
+			// `marked` is undefined in a result cached before this check; such an instance goes on as before.
+			if (marked?.gone) {
+				log('warn', 'link_gone', { linkId });
+				return;
+			}
 			await notifyOrLog(step, this.env, linkId, 'processing');
 
 			if (slot > 0) await step.sleep('wait for browser slot', slot * BROWSER_SLOT_SECONDS * 1000);

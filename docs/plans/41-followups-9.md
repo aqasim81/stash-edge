@@ -142,7 +142,8 @@ No remote resource to create (a rate limiting namespace is config only), no migr
 - Why 10 minutes: a message is delivered at most 4 times with 30 + 60 + 120 s between (`max_retries` 3,
   `retryDelaySeconds`), and a started Workflow moves the row to `processing` first; a row still `queued` after 10
   minutes is stuck. If an old message is still on its way, its Workflow works on the old id, which no row has any more:
-  its updates change nothing.
+  its `mark processing` step changes no row, so it logs `link_gone` and ends there, with no screenshot, vector or
+  update (code review fix).
 - `saveLink`'s answer is unchanged: `created: false` (200), the row with its new id and `queued`.
 
 ### 5. `get_link` returns a short reason code (criterion 5)
@@ -260,8 +261,8 @@ unique `cf-connecting-ip`.
 - **Library behaviour for criterion 3:** pinned by the test; a library update that changes the default resource breaks
   the test, not production silently.
 - **Re-queueing a slow but live `queued` row:** if a message waits longer than 10 minutes (a queue outage) and the owner
-  saves again, two Workflows may run; the old one updates no row (its id is gone) but may write an unused R2 object for
-  the old id.
+  saves again, the old Workflow finds no row for its id at `mark processing`, logs `link_gone` and stops, so it writes
+  no R2 object or vector for the old id (code review fix).
 - **`errorCode` hides detail from MCP clients:** the owner reads the full text on the page or in the logs.
 
 ## Auto-decisions
