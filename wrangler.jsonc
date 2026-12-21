@@ -80,6 +80,13 @@
 	"ai": { "binding": "AI" },
 	"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
 	/**
+	 * Search (issue 9, #6): Vectorize holds one vector per `done` link (768 dimensions, cosine), KV caches search answers
+	 * for 5 minutes. Vectorize has no local simulation, so `remote: true` makes `wrangler dev` use the remote index; a
+	 * deploy ignores the flag.
+	 */
+	"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
+	"kv_namespaces": [{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" }],
+	/**
 	 * Service Bindings (communicate between multiple Workers)
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
 	 */
@@ -126,6 +133,8 @@
 			"browser": { "binding": "BROWSER" },
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
+			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
+			"kv_namespaces": [{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" }],
 		},
 		/**
 		 * Staging: its own D1, queue, DLQ, Workflow and rate limiter counters. Deployed from main by CI; its consumer
@@ -133,7 +142,7 @@
 		 */
 		"staging": {
 			"name": "stash-edge-staging",
-			// Vars are not inherited; previews get none (they never run the Workflow).
+			// Vars are not inherited; previews set their own (for search).
 			"vars": { "AI_GATEWAY": "stash-staging" },
 			"d1_databases": [
 				{
@@ -167,6 +176,8 @@
 			"browser": { "binding": "BROWSER" },
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
+			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
+			"kv_namespaces": [{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" }],
 			/**
 			 * Workers Previews, one per pull request (`wrangler preview --env staging --name pr-<n>`). Previews do not
 			 * inherit the environment's bindings; they use the staging resources and never consume the queue.
@@ -192,8 +203,13 @@
 				"queues": {
 					"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],
 				},
-				// Previews serve the screenshots the staging Workflow writes; they never run the Workflow, so no BROWSER or AI.
+				// Previews serve the screenshots the staging Workflow writes; they never run the Workflow, so no BROWSER.
 				"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
+				// Search on a preview: it embeds the query (AI through the staging gateway) and reads what staging indexed.
+				"vars": { "AI_GATEWAY": "stash-staging" },
+				"ai": { "binding": "AI" },
+				"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
+				"kv_namespaces": [{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" }],
 			},
 		},
 	},

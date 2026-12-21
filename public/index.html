@@ -12,6 +12,7 @@
 			li img { display: block; max-width: 100%; height: auto; margin-top: 4px; border: 1px solid #ddd; }
 			.muted { color: #666; font-size: 14px; }
 			.summary { color: #444; font-size: 14px; margin: 4px 0; }
+			.score { color: #666; font-size: 13px; font-variant-numeric: tabular-nums; }
 		</style>
 		<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 	</head>
@@ -23,6 +24,11 @@
 			<div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div>
 		</form>
 		<p id="status" class="muted"></p>
+		<form id="search">
+			<input id="q" type="search" maxlength="200" aria-label="Search" placeholder="Search by meaning…" required />
+			<button>Search</button>
+		</form>
+		<ul id="results"></ul>
 		<ul id="links"></ul>
 
 		<script type="module" src="/app.js"></script>
