@@ -370,7 +370,22 @@
 		"rm test/a -f",
 		"rm -f -- test/a",
 		"rm TEST/a",
-		"rm \"-r\"\"f\" test"
+		"rm \"-r\"\"f\" test",
+		"npx vitest run --config eval/vitest.config.mts",
+		"npx vitest run --config=eval/vitest.config.mts",
+		"npx vitest run -c eval/vitest.config.mts",
+		"npx vitest --root eval",
+		"npx vitest run --project eval",
+		"npx vitest run --dir eval",
+		"npx vitest run eval/summary.eval.ts",
+		"npx vitest run ./eval/../eval/summary.eval.ts",
+		"npm test -- --run --config eval/vitest.config.mts",
+		"npm t -- -c eval/vitest.config.mts",
+		"npm run test -- --config=eval/vitest.config.mts",
+		"npm run eval",
+		"npx vitest run --setupFiles=eval/summary.eval.ts",
+		"npx vitest run --globalSetup=eval/x.ts",
+		"npm test -- --run --setupFiles=eval/summary.eval.ts"
 	],
 	"blockOnMain": ["git commit -m 'on main'", "gh pr edit --body x"],
 	"allow": [
@@ -496,7 +511,12 @@
 		"rm -f src/a.ts",
 		"rm docs/plans/x.md",
 		"rm ./test/x.test.ts",
-		"rm -f test/tmp.txt"
+		"rm -f test/tmp.txt",
+		"npx vitest run test/eval.test.ts",
+		"npx vitest run -t eval",
+		"npm test -- --run test/eval-config.test.ts",
+		"npm test -- --run",
+		"npx vitest run --reporter=dot"
 	],
 	"blockTools": [
 		{

@@ -625,6 +625,17 @@ function checkWrangler(args) {
 	if (!ok) throw new Blocked(`wrangler ${words.slice(0, 3).join(' ')} is not allowed: only types, dev and --local commands (rule 8)`);
 }
 
+/**
+ * Keeps Vitest on the project's own test config: another config, root or project (such as `eval/`, whose run calls
+ * remote Workers AI with Ahmad's login) is refused, through npx and through `npm test --` alike.
+ */
+function checkVitest(args) {
+	const bad = args.find((a) => /^(-c|-r|--config|--root|--dir|--project|--workspace)(=|$)/.test(a) || /^-[a-z]*[cr]$/.test(a));
+	if (bad) throw new Blocked(`vitest ${bad}: only the project's own test config (npm run eval is Ahmad's manual step)`);
+	const evalPath = args.find((a) => /(^|[/=])eval\//.test(normalise(a)));
+	if (evalPath) throw new Blocked(`vitest ${evalPath}: the eval runs only by hand (it calls remote Workers AI)`);
+}
+
 /** Allows npx only for the project's tools, without npx's own shell options. */
 function checkNpx(args) {
 	const at = args.findIndex((a) => !a.startsWith('-'));
@@ -634,6 +645,7 @@ function checkNpx(args) {
 	const name = args[at].replace(/(.)@[^/]*$/, '$1');
 	if (!NPX_ALLOWED.has(name)) throw new Blocked(`npx ${args[at]} is not allowed in a runner session`);
 	if (name === 'wrangler') checkWrangler(args.slice(at + 1));
+	if (name === 'vitest') checkVitest(args.slice(at + 1));
 }
 
 /** Allows npm only for the project's scripts, and installs without install scripts. */
@@ -645,6 +657,7 @@ function checkNpm(args) {
 	if (args.some((a) => /^--(userconfig|globalconfig)/.test(a))) throw new Blocked('npm with another config file');
 	if (args.includes('fix')) throw new Blocked('npm audit fix installs packages with their install scripts');
 	const [sub, script] = args.filter((a) => !a.startsWith('-'));
+	if (sub === 'test' || sub === 't' || ((sub === 'run' || sub === 'run-script') && script === 'test')) checkVitest(args);
 	if ((sub === 'run' || sub === 'run-script') && NPM_RUN_ALLOWED.has(script)) return;
 	if (NPM_ALLOWED.has(sub)) return;
 	if (NPM_INSTALL.has(sub)) {
