@@ -154,6 +154,14 @@ describe('summarise(): one Workers AI call through AI Gateway', () => {
 		expect(message(runCall(run), 'user')).toContain('Untitled');
 	});
 
+	it('rejects with no_ai_gateway and never calls the model when the gateway id is empty', async () => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ answer: choices('Text.') });
+
+		await expect(summarise(ai, SUMMARY_MODEL, '', 'link-no-gateway', PAGE)).rejects.toThrow(/^no_ai_gateway$/);
+		expect(run).not.toHaveBeenCalled();
+	});
+
 	it('sends deep-equal requests for the same page twice, so the gateway cache can answer the second', async () => {
 		spyOnConsole();
 		const { ai, run } = aiAnswering({ answer: choices('Text.') });
@@ -211,6 +219,18 @@ describe('cleanSummary(raw)', () => {
 		const out = cleanSummary('<think>Let me think. First idea. Second idea.</think>\nThe page explains caching.');
 
 		expect(out).toBe('The page explains caching.');
+	});
+
+	it('drops reasoning before a lone </think>', () => {
+		expect(cleanSummary('Reasoning here.</think>The page explains caching.')).toBe('The page explains caching.');
+	});
+
+	it('drops everything after an open <think> that never closes', () => {
+		expect(cleanSummary('The page explains caching. <think>more reasoning')).toBe('The page explains caching.');
+	});
+
+	it('gives null for an answer that is only an unfinished <think> block', () => {
+		expect(cleanSummary('<think>unfinished reasoning')).toBeNull();
 	});
 
 	it('removes headings, bullets, numbered markers, quotes and ** and joins the lines', () => {

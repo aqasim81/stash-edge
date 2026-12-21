@@ -31,7 +31,8 @@
 	 * Note: Use secrets to store sensitive data.
 	 * https://developers.cloudflare.com/workers/configuration/secrets/
 	 */
-	// "vars": {  "MY_VARIABLE": "production_value" }
+	// AI Gateway for every Workers AI summary call (milestone 8, #5). Not a binding: the id goes in `env.AI.run(..., { gateway })`.
+	"vars": { "AI_GATEWAY": "stash" },
 	/**
 	 * Static Assets
 	 * https://developers.cloudflare.com/workers/static-assets/binding/
@@ -92,6 +93,7 @@
 	"env": {
 		"production": {
 			"name": "stash-edge",
+			"vars": { "AI_GATEWAY": "stash" },
 			"d1_databases": [
 				{
 					"binding": "DB",
@@ -131,6 +133,8 @@
 		 */
 		"staging": {
 			"name": "stash-edge-staging",
+			// Vars are not inherited; previews get none (they never run the Workflow).
+			"vars": { "AI_GATEWAY": "stash-staging" },
 			"d1_databases": [
 				{
 					"binding": "DB",

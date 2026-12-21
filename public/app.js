@@ -10,13 +10,19 @@ function showStatus(text) {
 	$('status').textContent = text;
 }
 
-/** One list item: the link's text line and, when it has one, its screenshot (text and properties, never HTML). */
+/** One list item: the link's text line and, when it has them, its summary and screenshot (text and properties, never HTML). */
 function linkItem(link) {
 	const view = linkView(link);
 	const li = document.createElement('li');
 	const text = document.createElement('div');
 	text.textContent = view.text;
 	li.append(text);
+	if (view.summary) {
+		const summary = document.createElement('p');
+		summary.className = 'summary';
+		summary.textContent = view.summary;
+		li.append(summary);
+	}
 	if (view.imageUrl) {
 		const img = document.createElement('img');
 		img.loading = 'lazy';

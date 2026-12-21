@@ -205,22 +205,31 @@ unexpected outside call.
 
 ## Slices
 
-- [ ] 1. Remote gateways through the Cloudflare MCP server: GET `/accounts/${accountId}/ai-gateway/gateways` (none on
+- [x] 1. Remote gateways through the Cloudflare MCP server: GET `/accounts/${accountId}/ai-gateway/gateways` (none on
       2026-12-21). For each of `stash` and `stash-staging` that is missing, one POST
       `/accounts/${accountId}/ai-gateway/gateways` with the body in Design. If a POST fails, retry once; if it still
       fails, the gateway becomes a `(manual)` row for Ahmad (dashboard → AI → AI Gateway → Create, settings as in
       Design) and the build goes on: until the gateway exists, the summary steps fail and links end `done` without a
       summary (logged), so merging does not break the deploy. Record the results in this plan and in PROGRESS.md
       "Commands for Ahmad" (done).
-- [ ] 2. Config: `AI_GATEWAY` vars in `wrangler.jsonc`, then `npx wrangler types`; `test/delivery-config.test.ts` and `test/config.test.ts` green.
-- [ ] 3. `src/summary.ts`; `test/summary.test.ts` green.
-- [ ] 4. `src/process-link.ts`: the two summary steps, the `summary_failed` catch, `summary` in `mark done`; test
+      Result (build session 1, 2026-12-21): the GET returned no gateways; both POSTs succeeded on the first try. The API
+      returned `id: "stash"` (internal id `37be818f-6ae6-4144-a880-2f0c1114a77f`) and `id: "stash-staging"` (internal
+      id `fffdef5b-262a-48b6-ac3f-c4cf20f5ddb5`), each with `cache_ttl: 86400`, `cache_invalidate_on_update: true`,
+      `collect_logs: true`, `rate_limiting_interval: 60`, `rate_limiting_limit: 30`, technique `sliding`,
+      `authentication: true` (defaults set by the API: `log_management: 100000` with `DELETE_OLDEST`,
+      `workers_ai_billing_mode: "postpaid"`, no retries).
+- [x] 2. Config: `AI_GATEWAY` vars in `wrangler.jsonc`, then `npx wrangler types`; `test/delivery-config.test.ts` and `test/config.test.ts` green.
+- [x] 3. `src/summary.ts`; `test/summary.test.ts` green.
+- [x] 4. `src/process-link.ts`: the two summary steps, the `summary_failed` catch, `summary` in `mark done`; test
       helpers mock the summary steps (with `{ summary }` objects); the step-order case includes them;
       `test/process-link.test.ts` and `test/queue.test.ts` green.
-- [ ] 5. `public/link-view.js`, `public/app.js`, `public/index.html`; `test/link-view.test.ts` green. Check by hand with
+- [x] 5. `public/link-view.js`, `public/app.js`, `public/index.html`; `test/link-view.test.ts` green. Check by hand with
       `npm run dev` that the list still renders (a link with a summary can be inserted locally with
       `npx wrangler d1 execute my-stash --local`).
-- [ ] 6. PROGRESS.md: decisions log lines, section "8. Workers AI + AI Gateway", milestone status, demo step 4;
+      Checked (build session 1): with a local row holding a summary, `GET /api/links` returned it and the dev server
+      served the new `app.js` and `link-view.js`; the row was removed afterwards. The DOM itself was not looked at in a
+      browser (no browser in the unattended run); `linkView` and the static `app.js` check cover it.
+- [x] 6. PROGRESS.md: decisions log lines, section "8. Workers AI + AI Gateway", milestone status, demo step 4;
       `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
 - [ ] 7. (manual) After the CI deploy: save `https://developers.cloudflare.com/ai-gateway/` on the live URL; it ends
       `done` with a summary of at most three sentences in the list. Dashboard → AI → AI Gateway → `stash` → Logs: the
@@ -231,11 +240,11 @@ unexpected outside call.
 
 ## Commands for Ahmad
 
-| Milestone | Command                                                                                                                                                                                                                                                                                                                                                                              | Done |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
-| 8 (#5)    | AI Gateways `stash` and `stash-staging` (cache 1 day, 30 requests a minute sliding, logs on, authentication on): checked or created by the 8 build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here). If the build notes that a gateway could not be created: dashboard → AI → AI Gateway → Create gateway with that id and those settings |      |
-| 8 (#5)    | After the CI deploy: save `https://developers.cloudflare.com/ai-gateway/` on the live URL; it ends `done` with a summary in the list. AI Gateway → `stash` → Logs: the request with model, tokens and cost; Analytics: cost and cache hits                                                                                                                                           |      |
-| 8 (#5)    | Locally: `npx wrangler login` before `npm run dev` (Workers AI and AI Gateway are remote only; local runs spend neurons)                                                                                                                                                                                                                                                             |      |
+| Milestone | Command                                                                                                                                                                                                                                                                                                                                                                              | Done                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| 8 (#5)    | AI Gateways `stash` and `stash-staging` (cache 1 day, 30 requests a minute sliding, logs on, authentication on): checked or created by the 8 build stage through the Cloudflare MCP server (no command for Ahmad; the result is recorded here). If the build notes that a gateway could not be created: dashboard → AI → AI Gateway → Create gateway with that id and those settings | done: both created on 2026-12-21 (build session 1), see slice 1 |
+| 8 (#5)    | After the CI deploy: save `https://developers.cloudflare.com/ai-gateway/` on the live URL; it ends `done` with a summary in the list. AI Gateway → `stash` → Logs: the request with model, tokens and cost; Analytics: cost and cache hits                                                                                                                                           |                                                                 |
+| 8 (#5)    | Locally: `npx wrangler login` before `npm run dev` (Workers AI and AI Gateway are remote only; local runs spend neurons)                                                                                                                                                                                                                                                             |                                                                 |
 
 ## Risks and open questions
 
@@ -281,6 +290,22 @@ the pull request. A decision marked OPEN stopped the run.
    neurons, a short list item, and the three-sentence rule holds even when the model writes more. Alternative: send the
    whole 8000-character excerpt and trust the prompt.
 
+8. **Build session 1: the tests were written while the implementation was built, not strictly before it.** The
+   test-writer ran in the background while slices 1 to 6 were built, so its tests were never seen failing in a run
+   (the guard blocks a copy of the repo in `/tmp`, and `git stash` would have moved the implementation). From the
+   committed code they fail for the right reasons: `src/summary` missing, no `vars`, no `summary` in `mark done` or
+   `linkView`. They were committed on their own (`test: failing tests for #5`) before any code. Alternative: wait for
+   the test-writer before building, which costs the session's time but shows the red run.
+9. **`cleanSummary` also handles a lone `</think>` (text before it dropped) and an unclosed `<think>` (text after it
+   dropped).** Why: some reasoning models omit one tag; reasoning text must never become a summary. Alternative: only
+   the closed block the plan names.
+10. **`linkView` maps an empty-string summary to `null` (`link.summary || null`).** Why: the list shows no empty
+    paragraph. Alternative: `?? null`.
+11. **Ship review: `summarise` throws `no_ai_gateway` when the gateway id is empty, without calling the model.** Why:
+    an unset `AI_GATEWAY` var must not silently bypass the gateway; the error ends in `summary_failed` with the
+    gateway field, and the link still ends `done`. Alternative: call the model without a gateway. Two other review
+    suggestions (no retry of permanent AI errors, typed model inputs) went to Follow-ups.
+
 ## Follow-ups
 
 For the pull request's `## Follow-ups`:
@@ -288,6 +313,14 @@ For the pull request's `## Follow-ups`:
 - Try an AI Gateway dynamic route `dynamic/summary` on `stash` with Workers AI model nodes (main, fallback) by hand; if
   it works, replace the `summarise (fallback)` step with it. The acceptance criterion's wording "fallback model through
   routing" is met in spirit only (Auto-decision 1); the pull request says so instead of ticking it as done.
+- `test/delivery-progress.test.ts`: the demo-step check (`AI Gateway`, `logs`, `cost`) already passed before #5; a
+  stricter check could name the gateway `stash`. The Workflow tests cannot assert that `summarise` runs between
+  `screenshot` and `mark done` (Miniflare does not record step order).
+- Permanent Workers AI errors (5028 model gone, 5035 needs Workers Paid, 3036 daily neurons used up) are retried
+  twice on each model; make them a `NonRetryableError` in `summarise` (keep retrying 429, keep the fallback for 5028
+  and 5035). From the ship review.
+- `summarise` passes `inputs as never` to `ai.run`; two typed calls (one per model) would let `AiModelList` check
+  `max_completion_tokens` against `max_tokens`. From the ship review.
 
 ## Review notes
 

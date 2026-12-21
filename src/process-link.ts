@@ -4,6 +4,7 @@ import { removeLinkObjects } from './link-objects';
 import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
 import { assertPublicHost } from './resolve-host';
+import { FALLBACK_MODEL, SUMMARY_MODEL, summarise } from './summary';
 
 /** The queue message for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
@@ -35,6 +36,9 @@ const FETCH_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds'
 /** Fallback step that converts the HTML with Workers AI. */
 const CONVERT_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '10 seconds', backoff: 'exponential' }, timeout: '1 minute' };
 
+/** Workers AI summary steps (through AI Gateway). */
+const SUMMARY_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '5 seconds', backoff: 'exponential' }, timeout: '1 minute' };
+
 /** Step that removes a failed link's R2 objects. */
 const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
@@ -52,8 +56,9 @@ async function checkHost(host: string): Promise<string> {
 
 /**
  * Workflow that processes one saved link: checks the address, reads the page Markdown (Browser Run, or the fallback),
- * checks the final address, takes a screenshot of the final URL (saved to R2), then marks the row `done` with its
- * title and screenshot key, or `failed` and removes its R2 objects. One outside service per step; every step can
+ * checks the final address, takes a screenshot of the final URL (saved to R2), summarises the page with Workers AI
+ * through AI Gateway (a failed summary only leaves it empty), then marks the row `done` with its title, summary and
+ * screenshot key, or `failed` and removes its R2 objects. One outside service per step; every step can
  * repeat. Browser Run calls are paced for the Free plan's rate limit.
  */
 export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
@@ -77,14 +82,44 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				takeScreenshot(this.env.BROWSER, this.env.SCREENSHOTS, linkId, page.finalUrl),
 			);
 
+			const summary = await this.summariseLink(step, linkId, page);
+
 			await step.do('mark done', async () => {
-				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ?, screenshot_key = ? WHERE id = ?")
-					.bind(page.title, screenshotKey, linkId)
+				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ?, summary = ?, screenshot_key = ? WHERE id = ?")
+					.bind(page.title, summary, screenshotKey, linkId)
 					.run();
 				log('info', 'link_done', { linkId });
 			});
 		} catch (e) {
 			await this.markFailed(step, linkId, (e as Error).message);
+		}
+	}
+
+	/**
+	 * Summarises the page with the main model through AI Gateway; when that step fails after its retries, with the
+	 * fallback model. When both fail, logs `summary_failed` and returns `null`: a summary never fails the link. Steps
+	 * return an object, never a bare `null`, so a cached or mocked result is always explicit.
+	 */
+	private async summariseLink(step: WorkflowStep, linkId: string, page: PageText): Promise<string | null> {
+		const gateway = this.env.AI_GATEWAY;
+		const input: PageText = { title: page.title, text: page.text };
+		try {
+			const main = await step.do('summarise', SUMMARY_STEP, async () => ({
+				summary: await summarise(this.env.AI, SUMMARY_MODEL, gateway, linkId, input),
+			}));
+			return main.summary;
+		} catch (e) {
+			const reason = (e as Error).message;
+			try {
+				const fallback = await step.do('summarise (fallback)', SUMMARY_STEP, async () => {
+					log('warn', 'summary_fallback', { linkId, gateway, reason });
+					return { summary: await summarise(this.env.AI, FALLBACK_MODEL, gateway, linkId, input) };
+				});
+				return fallback.summary;
+			} catch (e2) {
+				log('warn', 'summary_failed', { linkId, gateway, error: (e2 as Error).message });
+				return null;
+			}
 		}
 	}
 
