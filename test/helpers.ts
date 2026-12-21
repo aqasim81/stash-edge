@@ -591,6 +591,319 @@ export function fakeKv(): FakeKv {
 	return { kv: { get, put } as unknown as KVNamespace, store, get, put };
 }
 
+/**
+ * The owner password the tests sign in with (#9). `vitest.config.mts` sets the same value as the `MCP_OWNER_PASSWORD`
+ * binding (`miniflare.bindings`), so the real env carries it.
+ */
+export const MCP_TEST_PASSWORD = 'stash-test-owner-password-4d81c2';
+
+/** The origin the MCP tests call; the OAuth resource is this origin + `/mcp` (#9). */
+export const MCP_ORIGIN = 'https://stash.test';
+
+/** The redirect URI the test OAuth client registers (never fetched: the tests read the 302 `Location`). */
+export const MCP_CALLBACK = 'https://client.example/callback';
+
+/** A fake `LOGIN_LIMITER` that allows every call, so sign-ins in unrelated cases are never refused (#9). */
+export type McpTestEnv = TestEnv & { loginLimiter: FakeLimiter };
+
+/**
+ * A test env for the MCP server and its OAuth (#9): `makeTestEnv` (fake queue, save and search limiters, Vectorize)
+ * plus an always-allow `LOGIN_LIMITER`; the real local D1, `OAUTH_KV` and `STASH_AGENT`; `MCP_OWNER_PASSWORD` from the
+ * real env. `overrides` replace bindings (for example `AI`, `CACHE`, `DB`).
+ */
+export function makeMcpTestEnv(overrides: Record<string, unknown> = {}): McpTestEnv {
+	const base = makeTestEnv();
+	const loginLimiter = fakeLimiter(true);
+	// Cast: OAUTH_KV, LOGIN_LIMITER and MCP_OWNER_PASSWORD reach `Env` through `wrangler types` and `AuthEnv` (#9).
+	const testEnv = { ...base.env, LOGIN_LIMITER: loginLimiter.limiter, ...overrides } as unknown as Env;
+	return { ...base, env: testEnv, loginLimiter };
+}
+
+/** Sends a request for `path` on `origin` (default `MCP_ORIGIN`) through the worker and waits for its background work. */
+export function callPath(testEnv: Env, path: string, init: RequestInit = {}, origin = MCP_ORIGIN): Promise<Response> {
+	return callFetch(new IncomingRequest(`${origin}${path}`, init as RequestInit<IncomingRequestCfProperties>), testEnv);
+}
+
+/** What a test OAuth client registers: its name, redirect URIs and the origin it registers on. */
+export type ClientSetup = { name?: string; redirectUris?: string[]; origin?: string };
+
+/** Registers a public OAuth client through `POST /oauth/register` (DCR) and returns its `client_id`. */
+export async function registerClient(testEnv: Env, setup: ClientSetup = {}): Promise<string> {
+	const res = await callPath(
+		testEnv,
+		'/oauth/register',
+		{
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				client_name: setup.name ?? 'Test MCP client',
+				redirect_uris: setup.redirectUris ?? [MCP_CALLBACK],
+				token_endpoint_auth_method: 'none',
+				grant_types: ['authorization_code', 'refresh_token'],
+				response_types: ['code'],
+			}),
+		},
+		setup.origin,
+	);
+	if (res.status !== 201 && res.status !== 200) throw new Error(`POST /oauth/register answered ${res.status}: ${await res.text()}`);
+	const { client_id } = await res.json<{ client_id: string }>();
+	return client_id;
+}
+
+/** Base64url without padding. */
+function base64url(bytes: Uint8Array): string {
+	return btoa(String.fromCharCode(...bytes))
+		.replace(/\+/g, '-')
+		.replace(/\//g, '_')
+		.replace(/=+$/, '');
+}
+
+/** A PKCE pair: a random verifier and its S256 challenge. */
+export async function pkcePair(): Promise<{ verifier: string; challenge: string }> {
+	const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+	return { verifier, challenge: base64url(new Uint8Array(digest)) };
+}
+
+/** The parameters of a `GET /authorize` request. `scope: null` leaves the parameter out. */
+export type AuthorizeParams = {
+	clientId: string;
+	challenge: string;
+	state?: string;
+	redirectUri?: string;
+	scope?: string | null;
+	origin?: string;
+};
+
+/** The query string of `GET /authorize` (code flow, S256, the resource `<origin>/mcp`). */
+export function authorizeQuery(p: AuthorizeParams): string {
+	const origin = p.origin ?? MCP_ORIGIN;
+	const q = new URLSearchParams({
+		response_type: 'code',
+		client_id: p.clientId,
+		redirect_uri: p.redirectUri ?? MCP_CALLBACK,
+		code_challenge: p.challenge,
+		code_challenge_method: 'S256',
+		state: p.state ?? 'state-123',
+		resource: `${origin}/mcp`,
+	});
+	if (p.scope !== null) q.set('scope', p.scope ?? 'stash');
+	return q.toString();
+}
+
+/** The name of the hidden form field that carries the consent handle (the library's consent page uses `handle`). */
+export const CONSENT_HANDLE_FIELD = 'handle';
+
+/** The prefix of the browser-bound consent cookie `beginConsent` sets (`__Host-oauth-consent-…`). */
+export const CONSENT_COOKIE_PREFIX = '__Host-oauth-consent';
+
+/** The value of a hidden `<input name="…">` in an HTML page, or null. */
+export function hiddenField(html: string, name: string): string | null {
+	for (const tag of html.match(/<input\b[^>]*>/gi) ?? []) {
+		if (!new RegExp(`\\bname\\s*=\\s*["']${name}["']`, 'i').test(tag)) continue;
+		const value = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(tag);
+		return value ? value[1] : null;
+	}
+	return null;
+}
+
+/** The `name=value` part of the consent cookie in a response's `Set-Cookie` headers, or null. */
+export function consentCookie(res: Response): string | null {
+	const cookie = res.headers.getSetCookie().find((c) => c.startsWith(CONSENT_COOKIE_PREFIX));
+	return cookie ? cookie.split(';')[0] : null;
+}
+
+/** The sign-in page as `GET /authorize` gave it: the response, its HTML, the hidden handle and the consent cookie. */
+export type ConsentStart = { res: Response; html: string; handle: string | null; cookie: string | null; query: string };
+
+/** Opens the sign-in page: `GET /authorize?<query>`. */
+export async function startConsent(testEnv: Env, p: AuthorizeParams): Promise<ConsentStart> {
+	const query = authorizeQuery(p);
+	const res = await callPath(testEnv, `/authorize?${query}`, {}, p.origin);
+	const html = await res.text();
+	return { res, html, handle: hiddenField(html, CONSENT_HANDLE_FIELD), cookie: consentCookie(res), query };
+}
+
+/** What the sign-in form posts: the password, the handle, the cookie sent back, the button and the client IP. */
+export type ConsentSubmit = {
+	query: string;
+	password?: string;
+	handle?: string | null;
+	cookie?: string | null;
+	action?: 'allow' | 'deny';
+	ip?: string;
+	origin?: string;
+};
+
+/**
+ * Posts the sign-in form to `/authorize?<query>` (the form keeps the original query string): `password`, the consent
+ * handle and `action=allow` or `action=deny`, with the consent cookie sent back as `Cookie` when given.
+ */
+export function submitConsent(testEnv: Env, s: ConsentSubmit): Promise<Response> {
+	const form = new URLSearchParams({ action: s.action ?? 'allow' });
+	if (s.password !== undefined) form.set('password', s.password);
+	if (s.handle) form.set(CONSENT_HANDLE_FIELD, s.handle);
+	const headers: Record<string, string> = {
+		'content-type': 'application/x-www-form-urlencoded',
+		'cf-connecting-ip': s.ip ?? '198.51.100.77',
+	};
+	if (s.cookie) headers.cookie = s.cookie;
+	return callPath(testEnv, `/authorize?${s.query}`, { method: 'POST', headers, body: form.toString() }, s.origin);
+}
+
+/** Exchanges a code at `POST /oauth/token` (public client, PKCE verifier); `scope` asks for fewer scopes. */
+export function exchangeCode(
+	testEnv: Env,
+	p: { code: string; verifier: string; clientId: string; redirectUri?: string; scope?: string; origin?: string },
+): Promise<Response> {
+	const body = new URLSearchParams({
+		grant_type: 'authorization_code',
+		code: p.code,
+		code_verifier: p.verifier,
+		client_id: p.clientId,
+		redirect_uri: p.redirectUri ?? MCP_CALLBACK,
+	});
+	if (p.scope !== undefined) body.set('scope', p.scope);
+	return callPath(
+		testEnv,
+		'/oauth/token',
+		{ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: body.toString() },
+		p.origin,
+	);
+}
+
+/** The token endpoint's answer. */
+export type TokenBody = { access_token: string; token_type: string; scope?: string; refresh_token?: string; expires_in?: number };
+
+/** What `mcpToken` asks for: the scope (`null` for none), the scope asked at the token endpoint, the origin. */
+export type TokenSetup = { scope?: string | null; tokenScope?: string; origin?: string };
+
+/**
+ * Runs the whole sign-in through the worker and returns the token reply: `POST /oauth/register`, `GET /authorize`
+ * with an S256 challenge (reads the hidden handle and the consent cookie), `POST /authorize` with the owner password,
+ * the handle and the cookie, then `POST /oauth/token` with the code and the verifier. Throws on any unexpected answer.
+ */
+export async function mcpToken(testEnv: Env, setup: TokenSetup = {}): Promise<TokenBody> {
+	const origin = setup.origin ?? MCP_ORIGIN;
+	const clientId = await registerClient(testEnv, { origin });
+	const { verifier, challenge } = await pkcePair();
+	const start = await startConsent(testEnv, { clientId, challenge, scope: setup.scope, origin });
+	if (start.res.status !== 200 || !start.handle || !start.cookie) {
+		throw new Error(
+			`GET /authorize answered ${start.res.status} (handle ${start.handle ? 'found' : 'missing'}, cookie ${start.cookie ? 'found' : 'missing'})`,
+		);
+	}
+	const signIn = await submitConsent(testEnv, {
+		query: start.query,
+		password: MCP_TEST_PASSWORD,
+		handle: start.handle,
+		cookie: start.cookie,
+		origin,
+	});
+	const location = signIn.headers.get('location');
+	const code = location ? new URL(location).searchParams.get('code') : null;
+	if (signIn.status !== 302 || !code) throw new Error(`POST /authorize answered ${signIn.status} without a code`);
+	const res = await exchangeCode(testEnv, { code, verifier, clientId, scope: setup.tokenScope, origin });
+	if (res.status !== 200) throw new Error(`POST /oauth/token answered ${res.status}: ${await res.text()}`);
+	return res.json<TokenBody>();
+}
+
+/** A JSON-RPC message from the MCP server. */
+export type RpcMessage = {
+	jsonrpc: '2.0';
+	id?: number | string;
+	result?: Record<string, unknown>;
+	error?: { code: number; message: string };
+};
+
+/** The MCP protocol version the test client speaks (a 2025 client, served statelessly). */
+export const MCP_PROTOCOL_VERSION = '2025-06-18';
+
+let rpcId = 0;
+
+/**
+ * Sends one JSON-RPC request to `POST /mcp` with the bearer token (none when `token` is null) and returns the response
+ * and its message (a plain JSON body, or the matching `data:` line of an SSE body).
+ */
+export async function mcpRpc(
+	testEnv: Env,
+	token: string | null,
+	method: string,
+	params: Record<string, unknown> = {},
+	origin = MCP_ORIGIN,
+): Promise<{ res: Response; message: RpcMessage | null }> {
+	const id = ++rpcId;
+	const headers: Record<string, string> = {
+		accept: 'application/json, text/event-stream',
+		'content-type': 'application/json',
+		'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+	};
+	if (token) headers.authorization = `Bearer ${token}`;
+	const res = await callPath(
+		testEnv,
+		'/mcp',
+		{ method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) },
+		origin,
+	);
+	const text = await res.text();
+	return { res, message: parseRpc(text, id) };
+}
+
+/** Parses a JSON-RPC reply from a JSON or SSE body; null when there is none with that id. */
+function parseRpc(text: string, id: number): RpcMessage | null {
+	const candidates = text.trim().startsWith('{')
+		? [text]
+		: text
+				.split('\n')
+				.filter((line) => line.startsWith('data:'))
+				.map((line) => line.slice(5).trim());
+	for (const candidate of candidates) {
+		try {
+			const parsed = JSON.parse(candidate) as RpcMessage;
+			if (parsed.id === id) return parsed;
+		} catch {
+			// Not JSON.
+		}
+	}
+	return null;
+}
+
+/** The `initialize` request of an MCP client. */
+export function mcpInitialize(testEnv: Env, token: string): Promise<{ res: Response; message: RpcMessage | null }> {
+	return mcpRpc(testEnv, token, 'initialize', {
+		protocolVersion: MCP_PROTOCOL_VERSION,
+		capabilities: {},
+		clientInfo: { name: 'stash-tests', version: '1.0.0' },
+	});
+}
+
+/** A tool result as `tools/call` returns it. */
+export type ToolResult = { content: { type: string; text: string }[]; isError?: boolean; structuredContent?: unknown };
+
+/** The outcome of a tool call: the tool result, or the JSON-RPC error when the call was refused before the tool ran. */
+export type ToolOutcome = { res: Response; result: ToolResult | null; error: RpcMessage['error'] | null };
+
+/** Calls one tool through `tools/call`. */
+export async function mcpCall(testEnv: Env, token: string, name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+	const { res, message } = await mcpRpc(testEnv, token, 'tools/call', { name, arguments: args });
+	return { res, result: (message?.result as ToolResult | undefined) ?? null, error: message?.error ?? null };
+}
+
+/** The JSON a successful tool result carries in `content[0].text`; throws for an error result. */
+export function toolJson<T>(outcome: ToolOutcome): T {
+	const { result, error } = outcome;
+	if (error) throw new Error(`tools/call failed: ${error.message}`);
+	if (!result || result.isError) throw new Error(`tool error: ${result?.content?.[0]?.text ?? 'no result'}`);
+	return JSON.parse(result.content[0].text) as T;
+}
+
+/** The text of a tool error result; null when the call succeeded. */
+export function toolErrorText(outcome: ToolOutcome): string | null {
+	if (outcome.error) return outcome.error.message;
+	if (outcome.result?.isError) return outcome.result.content.map((c) => c.text).join('\n');
+	return null;
+}
+
 /** One match of the fake Vectorize `query`. */
 export type FakeMatch = { id: string; score: number };
 

@@ -33,7 +33,8 @@ describe('wrangler.jsonc', () => {
 	const config = parseJsonc<WranglerConfig>(wranglerText);
 
 	it('parses correctly (guard: run_worker_first and the D1 binding survive the comment strip)', () => {
-		expect(config.assets?.run_worker_first).toEqual(['/api/*']);
+		// #9 adds the MCP and OAuth paths; delivery-config.test.ts checks the full list.
+		expect(config.assets?.run_worker_first).toEqual(expect.arrayContaining(['/api/*']));
 		expect(config.d1_databases?.length).toBeGreaterThan(0);
 	});
 
