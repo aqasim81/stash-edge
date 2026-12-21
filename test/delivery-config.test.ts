@@ -26,6 +26,8 @@ type RateLimitEntry = { name: string; namespace_id?: string; simple?: unknown };
 
 /** A Vectorize index binding entry. */
 type VectorizeEntry = { binding: string; index_name?: string; remote?: boolean };
+/** An Analytics Engine dataset binding entry (#10). */
+type AnalyticsEntry = { binding: string; dataset?: string };
 /** A KV namespace binding entry. */
 type KvEntry = { binding: string; id?: string };
 
@@ -40,6 +42,7 @@ type Bindings = {
 	migrations?: Migration[];
 	compatibility_flags?: string[];
 	vectorize?: VectorizeEntry[];
+	analytics_engine_datasets?: AnalyticsEntry[];
 	kv_namespaces?: KvEntry[];
 	d1_databases?: D1Entry[];
 	queues?: { producers?: Producer[]; consumers?: Consumer[] };
@@ -109,6 +112,9 @@ const PROD_VALUES = [
 	'1009',
 	// #41: the production OAUTH_LIMITER namespace.
 	'1011',
+	// #10: the production Analytics Engine dataset and the production STATS_LIMITER namespace.
+	'stash_metrics',
+	'1013',
 ];
 
 /** Returns the D1 entry bound as `DB`. */
@@ -156,7 +162,7 @@ function leafValues(value: unknown): string[] {
 }
 
 describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
-	// CHAT_LIMITER: #8. LOGIN_LIMITER: #9. OAUTH_LIMITER: #41.
+	// CHAT_LIMITER: #8. LOGIN_LIMITER: #9. OAUTH_LIMITER: #41. STATS_LIMITER: #10.
 	const expected = [
 		'CHAT_LIMITER',
 		'DB',
@@ -167,9 +173,10 @@ describe('wrangler.jsonc environments: staging and production each declare their
 		'REINDEX_LIMITER',
 		'SAVE_LIMITER',
 		'SEARCH_LIMITER',
+		'STATS_LIMITER',
 	];
 
-	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, LOGIN_LIMITER, OAUTH_LIMITER, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
+	it('the top level declares CHAT_LIMITER, DB, LINKS_QUEUE, LOGIN_LIMITER, OAUTH_LIMITER, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER, SEARCH_LIMITER and STATS_LIMITER', () => {
 		expect(bindingNames(config)).toEqual(expected);
 	});
 
@@ -469,20 +476,26 @@ describe('wrangler.jsonc: SEARCH_LIMITER and REINDEX_LIMITER rate limiters (#35)
 		expect(production?.ratelimits).toEqual(config.ratelimits);
 	});
 
-	it("the six limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8, LOGIN_LIMITER #9, OAUTH_LIMITER #41)", () => {
+	it("the seven limiters' namespace ids are all different in each block (bindings that share an id share counters; CHAT_LIMITER #8, LOGIN_LIMITER #9, OAUTH_LIMITER #41, STATS_LIMITER #10)", () => {
 		for (const [label, b] of blocks) {
-			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER', 'CHAT_LIMITER', 'LOGIN_LIMITER', 'OAUTH_LIMITER'].map(
-				(name) => namedLimiter(b, name)?.namespace_id,
-			);
+			const ids = [
+				'SAVE_LIMITER',
+				'SEARCH_LIMITER',
+				'REINDEX_LIMITER',
+				'CHAT_LIMITER',
+				'LOGIN_LIMITER',
+				'OAUTH_LIMITER',
+				'STATS_LIMITER',
+			].map((name) => namedLimiter(b, name)?.namespace_id);
 			for (const id of ids) expect(id, `${label}: a limiter has no namespace_id`).toEqual(expect.any(String));
-			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(6);
+			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(7);
 		}
 	});
 
-	it('no production limiter id (1001, 1003, 1005, 1007, 1009, 1011) appears in previews', () => {
+	it('no production limiter id (1001, 1003, 1005, 1007, 1009, 1011, 1013) appears in previews', () => {
 		const ids = (previews?.ratelimits ?? []).map((r) => r.namespace_id);
-		expect(ids.length).toBe(6);
-		for (const prod of ['1001', '1003', '1005', '1007', '1009', '1011']) expect(ids).not.toContain(prod);
+		expect(ids.length).toBe(7);
+		for (const prod of ['1001', '1003', '1005', '1007', '1009', '1011', '1013']) expect(ids).not.toContain(prod);
 	});
 });
 
@@ -637,5 +650,76 @@ describe('wrangler.jsonc: OAUTH_LIMITER, 10 sign-in page loads and registrations
 	it("'1011' is in PROD_VALUES, so previews cannot hold it", () => {
 		expect(PROD_VALUES).toContain('1011');
 		expect(leafValues(previews)).not.toContain('1011');
+	});
+});
+
+/** Returns the Analytics Engine dataset bound as `METRICS` (#10). */
+function metricsDataset(b: Bindings | undefined): AnalyticsEntry | undefined {
+	return b?.analytics_engine_datasets?.find((a) => a.binding === 'METRICS');
+}
+
+describe('wrangler.jsonc: METRICS (Analytics Engine) and METRICS_DATASET (#10)', () => {
+	const previews = staging?.previews;
+	const blocks = [
+		['top level', config, 'stash_metrics'],
+		['production', production, 'stash_metrics'],
+		['staging', staging, 'stash_metrics_staging'],
+		['staging previews', previews, 'stash_metrics_staging'],
+	] as const;
+
+	it('binds METRICS to stash_metrics at the top level and in production, stash_metrics_staging in staging and previews', () => {
+		for (const [label, b, dataset] of blocks) expect(metricsDataset(b)?.dataset, label).toBe(dataset);
+	});
+
+	it('sets METRICS_DATASET to the dataset METRICS writes to, in every block (the SQL names the table)', () => {
+		for (const [label, b, dataset] of blocks) {
+			expect(b?.vars?.METRICS_DATASET, label).toBe(dataset);
+			expect(b?.vars?.METRICS_DATASET, label).toBe(metricsDataset(b)?.dataset);
+		}
+	});
+
+	it('every dataset name is a plain SQL name (^[a-z0-9_]+$), so it can stand in the query', () => {
+		for (const [label, b] of blocks) expect(metricsDataset(b)?.dataset ?? '', label).toMatch(/^[a-z0-9_]+$/);
+	});
+
+	it('production analytics_engine_datasets equal the top level (a bare deploy changes nothing)', () => {
+		expect(production?.analytics_engine_datasets).toBeDefined();
+		expect(production?.analytics_engine_datasets).toEqual(config.analytics_engine_datasets);
+	});
+
+	it("'stash_metrics' is in PROD_VALUES, so previews cannot hold it", () => {
+		expect(PROD_VALUES).toContain('stash_metrics');
+		expect(leafValues(previews)).not.toContain('stash_metrics');
+	});
+});
+
+describe('wrangler.jsonc: STATS_LIMITER, 10 stats reads a minute per IP (#10)', () => {
+	const previews = staging?.previews;
+
+	it('allows 10 a minute (simple { limit: 10, period: 60 }) in every block', () => {
+		for (const [label, b] of [
+			['top level', config],
+			['production', production],
+			['staging', staging],
+			['previews', previews],
+		] as const) {
+			expect(namedLimiter(b, 'STATS_LIMITER')?.simple, label).toEqual({ limit: 10, period: 60 });
+		}
+	});
+
+	it('is namespace 1013 at the top level and in production, 1014 in staging and previews', () => {
+		expect(namedLimiter(config, 'STATS_LIMITER')?.namespace_id).toBe('1013');
+		expect(namedLimiter(production, 'STATS_LIMITER')?.namespace_id).toBe('1013');
+		expect(namedLimiter(staging, 'STATS_LIMITER')?.namespace_id).toBe('1014');
+		expect(namedLimiter(previews, 'STATS_LIMITER')?.namespace_id).toBe('1014');
+	});
+
+	it('production STATS_LIMITER equals the top level (a bare deploy changes nothing)', () => {
+		expect(namedLimiter(production, 'STATS_LIMITER')).toEqual(namedLimiter(config, 'STATS_LIMITER'));
+	});
+
+	it("'1013' is in PROD_VALUES, so previews cannot hold it", () => {
+		expect(PROD_VALUES).toContain('1013');
+		expect(leafValues(previews)).not.toContain('1013');
 	});
 });

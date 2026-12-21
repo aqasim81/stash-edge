@@ -120,6 +120,42 @@ Example prompts: "Search my stash for storage prices", "Save https://developers.
 "Get the first link from that search". Titles and summaries come from other sites; the tool descriptions tell the
 model they are data, not instructions.
 
+## Metrics and `/api/stats`
+
+Every link whose processing ends writes one Analytics Engine data point (binding `METRICS`, dataset `stash_metrics`,
+`stash_metrics_staging` for staging and previews). The Workflow writes it in its own `record metrics` step; a link that
+fails before any Workflow (the queue send failed, or the last delivery failed) writes it from the request or queue
+handler inside `ctx.waitUntil()`. Columns have no names, so the order is fixed:
+
+| Column    | Value                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `index1`  | `link`                                                                                                               |
+| `blob1`   | final status: `done` or `failed`                                                                                     |
+| `blob2`   | failure reason code (`http_404`, `blocked_address`, `queue_send_failed`, ...); `''` when done                        |
+| `blob3`   | link id                                                                                                              |
+| `blob4`   | where it was written: `workflow`, `save` or `queue`                                                                  |
+| `double1` | total ms, from the Workflow's start to the end: wall time, including the Browser Run pacing sleeps, so not work time |
+| `double2` | read page ms (Browser Run, or the two fallback steps)                                                                |
+| `double3` | screenshot ms                                                                                                        |
+| `double4` | summary ms (main and fallback model)                                                                                 |
+| `double5` | embed ms                                                                                                             |
+| `double6` | Vectorize index ms                                                                                                   |
+| `double7` | AI latency ms: summary + embed (Workers AI through AI Gateway)                                                       |
+
+A step that did not run counts 0. `GET /api/stats` (10 a minute per IP) reads the last 24 hours with the Analytics
+Engine SQL API and answers the counts per status and the median times of `done` links:
+
+```json
+{
+	"window": "24h",
+	"counts": { "done": 12, "failed": 3, "total": 15 },
+	"medianMs": { "total": 45000, "readPage": 1500, "screenshot": 2500, "summary": 3000, "embed": 400, "index": 50, "ai": 3400 }
+}
+```
+
+It needs two Worker secrets: `STATS_ACCOUNT_ID` and `STATS_API_TOKEN` (an API token with only Account Analytics Read).
+Without them it answers 503 `stats_not_configured`. Local writes are thrown away, so locally it reads the remote data.
+
 ## Deploy
 
 `wrangler.jsonc` has two environments, each with its own D1 database, queue, dead letter queue, Workflow and rate

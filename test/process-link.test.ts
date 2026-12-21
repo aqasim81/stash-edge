@@ -45,6 +45,8 @@ const STEP = {
 	notifyDone: 'notify done',
 	notifyFailed: 'notify failed',
 	embedTitleOnly: 'embed (title only)',
+	// #10: the one Analytics Engine data point of a link that ends.
+	recordMetrics: 'record metrics',
 } as const;
 
 /** A mocked step: its result, or the error it throws on every attempt. */
@@ -1255,5 +1257,257 @@ describe('ProcessLink Workflow: an instance whose row is gone writes nothing (#4
 		expect(gone.length).toBeGreaterThan(0);
 		expect(gone[0].linkId).toBe(id);
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
+/** The LinkMetrics the `record metrics` step returns (#10): status, reason, step times in ms, AI latency, total. */
+type Recorded = {
+	linkId: string;
+	status: 'done' | 'failed';
+	reason: string;
+	source: string;
+	total: number;
+	read: number;
+	screenshot: number;
+	summary: number;
+	embed: number;
+	index: number;
+	ai: number;
+};
+
+/** Reads the LinkMetrics of the `record metrics` step (its result is `{ recorded }`, #10). */
+async function recorded(instance: StepWaiter): Promise<Recorded> {
+	const result = (await stepResult(instance, STEP.recordMetrics)) as { recorded: Recorded } | undefined;
+	expect(result?.recorded, 'record metrics gave no { recorded }').toBeTypeOf('object');
+	return (result as { recorded: Recorded }).recorded;
+}
+
+/** Step mocks whose results carry `ms`: read 100, screenshot 200, summarise 300, embed 40, index 5 (#10). */
+function timedMocks(id: string, url: string): StepMocks {
+	return {
+		readPage: { result: { title: 'T', text: 'page text', finalUrl: url, ms: 100 } },
+		screenshot: { result: { key: `screenshots/${id}.jpg`, ms: 200 } },
+		summarise: { result: { summary: 'A summary.', ms: 300 } },
+		embed: { result: { vector: fakeVector(), ms: 40 } },
+		index: { result: { indexed: id, ms: 5 } },
+	};
+}
+
+describe('ProcessLink Workflow: one data point per link that ends (#10)', () => {
+	it('records status done, reason empty, each step time, ai = summary + embed and a total >= 0; the link ends done', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-metrics-done-1';
+		const url = 'https://example.com/workflow-metrics-done';
+
+		await using instance = await runLink(id, url, timedMocks(id, url));
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({
+			linkId: id,
+			status: 'done',
+			reason: '',
+			source: 'workflow',
+			read: 100,
+			screenshot: 200,
+			summary: 300,
+			embed: 40,
+			index: 5,
+			ai: 340,
+		});
+		expect(typeof m.total).toBe('number');
+		expect(m.total).toBeGreaterThanOrEqual(0);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe('T');
+		expect(link?.summary).toBe('A summary.');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('records status failed, reason http_404 and 0 for every later step when read page fails with HTTP 404', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-404-1';
+		const url = 'https://example.com/workflow-metrics-404';
+
+		await using instance = await runLink(id, url, { ...timedMocks(id, url), readPage: { error: new NonRetryableError('HTTP 404') } });
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({
+			linkId: id,
+			status: 'failed',
+			reason: 'http_404',
+			source: 'workflow',
+			read: 0,
+			screenshot: 0,
+			summary: 0,
+			embed: 0,
+			index: 0,
+			ai: 0,
+		});
+		expect(m.total).toBeGreaterThanOrEqual(0);
+		expect((await getLink(id))?.status).toBe('failed');
+	});
+
+	it('keeps the times of the steps that ran before a failure (embed fails for good: read, screenshot and summary counted)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-embed-fails-1';
+		const url = 'https://example.com/workflow-metrics-embed-fails';
+
+		await using instance = await runLink(id, url, {
+			...timedMocks(id, url),
+			embed: { error: new NonRetryableError('AiGatewayError: 3036: You have used up your daily free allocation') },
+		});
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'failed', read: 100, screenshot: 200, summary: 300, embed: 0, index: 0, ai: 300 });
+		expect(m.reason).not.toBe('');
+		expect((await getLink(id))?.status).toBe('failed');
+	});
+
+	it('adds both fallback steps to the read time (fetch page 7 + convert page 11 = 18)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-fallback-1';
+		const url = 'https://example.com/workflow-metrics-fallback';
+
+		await using instance = await runLink(id, url, {
+			...timedMocks(id, url),
+			readPage: { error: new NonRetryableError('browser_run_422: HTML to Markdown conversion failed') },
+			fetchFallback: { result: { key: `pages/${id}.html`, finalUrl: url, ms: 7 } },
+			convertFallback: { result: { title: FALLBACK_TITLE, text: 'fallback text', ms: 11 } },
+		});
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'done', read: 18, screenshot: 200 });
+		expect((await getLink(id))?.title).toBe(FALLBACK_TITLE);
+	});
+
+	it('adds the summarise and summarise (fallback) times (30 + 50 = 80) and counts them in ai', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-summary-fallback-1';
+		const url = 'https://example.com/workflow-metrics-summary-fallback';
+
+		await using instance = await runLink(id, url, {
+			...timedMocks(id, url),
+			summarise: { result: { summary: null, ms: 30 } },
+			summariseFallback: { result: { summary: 'Fallback summary.', ms: 50 } },
+		});
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'done', summary: 80, embed: 40, ai: 120 });
+		expect((await getLink(id))?.summary).toBe('Fallback summary.');
+	});
+
+	it('counts embed (title only) as embed time after a Guardrails block of embed', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-embed-title-1';
+		const url = 'https://example.com/workflow-metrics-embed-title';
+
+		await using instance = await runLink(id, url, {
+			...timedMocks(id, url),
+			embed: { error: new NonRetryableError(BLOCKED_2016) },
+			embedTitleOnly: { result: { vector: fakeVector(0.02), ms: 9 } },
+		});
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'done', embed: 9, ai: 309 });
+	});
+
+	it('counts 0 for a step result without ms (a result cached before #10)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-metrics-no-ms-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-metrics-no-ms');
+
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'done', read: 0, screenshot: 0, summary: 0, embed: 0, index: 0, ai: 0 });
+	});
+
+	it('still ends done with screenshot_key set and screenshot time 0 when screenshot returns a plain key string (old shape)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-metrics-old-screenshot-1';
+		const url = 'https://example.com/workflow-metrics-old-screenshot';
+
+		await using instance = await runLink(id, url, { ...timedMocks(id, url), screenshot: { result: `screenshots/${id}.jpg` } });
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expect(link?.error).toBeNull();
+		const m = await recorded(instance);
+		expect(m).toMatchObject({ status: 'done', screenshot: 0, read: 100 });
+	});
+
+	it('stores the key, not the { key, ms } object, as screenshot_key when screenshot returns the new shape', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-metrics-new-screenshot-1';
+		const url = 'https://example.com/workflow-metrics-new-screenshot';
+
+		await using _instance = await runLink(id, url, timedMocks(id, url));
+
+		expect((await getLink(id))?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+});
+
+describe('ProcessLink Workflow: metrics never fail a link (#10)', () => {
+	it('leaves the link done, logs metrics_failed with the linkId and still ran notify done when record metrics fails for good', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-metrics-step-fails-1';
+		const url = 'https://example.com/workflow-metrics-step-fails';
+
+		await using instance = await runLink(id, url, timedMocks(id, url), async (m) => {
+			await m.mockStepError({ name: STEP.recordMetrics }, new Error('analytics engine unavailable'));
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.error).toBeNull();
+		expect(await stepResult(instance, STEP.notifyDone)).toEqual(NOTIFIED);
+		await expectNoResult(instance, STEP.markFailed);
+		await expectNoResult(instance, STEP.notifyFailed);
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'metrics_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].linkId).toBe(id);
+		expect(allLoggedLines(spies).some((line) => line.event === 'link_failed')).toBe(false);
+	});
+
+	it('leaves a failed link failed with its original error when record metrics fails for good', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-metrics-step-fails-2';
+		const url = 'https://example.com/workflow-metrics-step-fails-2';
+
+		await using instance = await runLink(id, url, { readPage: { error: new NonRetryableError('HTTP 404') } }, async (m) => {
+			await m.mockStepError({ name: STEP.recordMetrics }, new Error('analytics engine unavailable'));
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('HTTP 404');
+		expect(await stepResult(instance, STEP.notifyFailed)).toEqual(NOTIFIED);
+		expect(allLoggedLines(spies).some((line) => line.event === 'metrics_failed')).toBe(true);
+	});
+
+	it('records no data point for an instance whose row is gone (nothing was processed)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const id = 'workflow-metrics-row-gone-1';
+		const url = 'https://example.com/workflow-metrics-row-gone';
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url);
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		await instance.waitForStatus('complete');
+
+		expect(await stepResult(instance, STEP.markProcessing)).toEqual({ gone: true });
+		await expectNoResult(instance, STEP.recordMetrics);
 	});
 });

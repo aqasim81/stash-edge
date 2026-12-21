@@ -4,9 +4,11 @@ import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { saveLink, type Link } from './links';
 import { log } from './log';
 import { handleLive } from './live';
+import { recordLater } from './metrics';
 import { handleOAuth, isOAuthPath } from './oauth';
 import { handleReindex } from './reindex';
 import { handleSearch } from './search';
+import { handleStats } from './stats';
 import { verifyTurnstile } from './turnstile';
 import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
@@ -17,7 +19,7 @@ export { StashAgent } from './agent';
 /** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
 	/**
-	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex`, `GET /api/screenshots/:id` and
+	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex`, `GET /api/stats`, `GET /api/screenshots/:id` and
 	 * `GET /api/live` (the owner's agent socket); the MCP server and its OAuth paths (`/mcp`, `/authorize`, `/oauth/*`,
 	 * `/.well-known/oauth-*`) go to `handleOAuth` (a 404 on an unknown host, a per-IP limit on the sign-in page and
 	 * client registration, then the OAuth provider for the request's origin); anything else is a 404. The SDK's agent
@@ -34,6 +36,7 @@ export default {
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env, ctx);
 		if (method === 'GET' && pathname === '/api/search') return handleSearch(request, env, ctx);
 		if (method === 'POST' && pathname === '/api/reindex') return handleReindex(request, env);
+		if (method === 'GET' && pathname === '/api/stats') return handleStats(request, env);
 		if (method === 'GET' && pathname.startsWith(SCREENSHOTS_PATH)) return serveScreenshot(env, pathname.slice(SCREENSHOTS_PATH.length));
 		return notFound();
 	},
@@ -44,7 +47,7 @@ export default {
 	 * If the call throws, the whole batch is retried with a backoff. A message that fails on its last delivery first
 	 * marks its `queued` row `failed`, then is retried, so it still lands in the dead letter queue.
 	 */
-	async queue(batch, env): Promise<void> {
+	async queue(batch, env, ctx): Promise<void> {
 		// Each message's index in the batch is its Browser Run slot, so the Workflows start their quick actions paced.
 		const instances = batch.messages.map(({ body: { linkId, url } }, slot) => ({ id: linkId, params: { linkId, url, slot } }));
 		let errors: WorkflowBatchCreateResult['errors'];
@@ -54,7 +57,7 @@ export default {
 			const error = (e as Error).message;
 			const delaySeconds = retryDelaySeconds(Math.max(...batch.messages.map((m) => m.attempts)));
 			log('error', 'workflow_batch_failed', { error, messages: batch.messages.length, delaySeconds });
-			for (const message of batch.messages) await markIfLastDelivery(env, message, error);
+			for (const message of batch.messages) await markIfLastDelivery(env, ctx, message, error);
 			batch.retryAll({ delaySeconds });
 			return;
 		}
@@ -65,7 +68,7 @@ export default {
 			if (err) {
 				const delaySeconds = retryDelaySeconds(message.attempts);
 				log('error', 'workflow_create_failed', { linkId: message.body.linkId, code: err.code, error: err.message, delaySeconds });
-				await markIfLastDelivery(env, message, `${err.code} ${err.message}`);
+				await markIfLastDelivery(env, ctx, message, `${err.code} ${err.message}`);
 				message.retry({ delaySeconds });
 			} else {
 				message.ack();
@@ -79,12 +82,15 @@ const ALREADY_STARTED = new Set([10405, 10415]);
 
 /**
  * On a message's last delivery (`attempts > QUEUE_MAX_RETRIES`), marks its `queued` row `failed` with the reason,
- * because the retry that follows sends it to the dead letter queue. Earlier deliveries do nothing. Never throws.
+ * because the retry that follows sends it to the dead letter queue; when the row changed, its one `failed` data point
+ * is written inside `ctx.waitUntil()` (#10). Earlier deliveries do nothing. Never throws.
  */
-async function markIfLastDelivery(env: Env, message: Message<LinkMessage>, reason: string): Promise<void> {
+async function markIfLastDelivery(env: Env, ctx: ExecutionContext, message: Message<LinkMessage>, reason: string): Promise<void> {
 	if (message.attempts <= QUEUE_MAX_RETRIES) return;
 	const { linkId } = message.body;
-	await markQueuedLinkFailed(env.DB, linkId, `delivery_failed: ${reason}`);
+	if (await markQueuedLinkFailed(env.DB, linkId, `delivery_failed: ${reason}`)) {
+		recordLater(ctx, env.METRICS, { linkId, status: 'failed', reason: 'delivery_failed', source: 'queue' });
+	}
 	log('error', 'link_dead_lettered', { linkId, attempts: message.attempts });
 }
 

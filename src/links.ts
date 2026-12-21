@@ -1,6 +1,7 @@
 import { markQueuedLinkFailed } from './link-status';
 import { log } from './log';
 import { notifyLater } from './live';
+import { recordLater } from './metrics';
 import { removeVector, type SearchIndex } from './search-index';
 import type { LinkMessage } from './process-link';
 
@@ -81,8 +82,9 @@ async function removeOldVector(index: SearchIndex, linkId: string): Promise<void
 
 /**
  * Sends a link to the queue; if the send fails, the row is marked `failed` with the reason, so it does not stay
- * `queued`. Never throws: if the mark fails too, the row stays `queued` and `mark_failed_error` is logged. A queued
- * link is announced to the open tabs (`queued`) inside `ctx.waitUntil()`.
+ * `queued`, and its one `failed` data point is written inside `ctx.waitUntil()` (#10). Never throws: if the mark fails
+ * too, the row stays `queued` and `mark_failed_error` is logged. A queued link is announced to the open tabs
+ * (`queued`) inside `ctx.waitUntil()`.
  */
 async function queueLink(env: Env, ctx: ExecutionContext, linkId: string, url: string): Promise<void> {
 	try {
@@ -91,7 +93,9 @@ async function queueLink(env: Env, ctx: ExecutionContext, linkId: string, url: s
 		notifyLater(ctx, env, linkId, 'queued');
 	} catch (e) {
 		const error = `queue_send_failed: ${(e as Error).message}`;
-		await markQueuedLinkFailed(env.DB, linkId, error);
+		if (await markQueuedLinkFailed(env.DB, linkId, error)) {
+			recordLater(ctx, env.METRICS, { linkId, status: 'failed', reason: 'queue_send_failed', source: 'save' });
+		}
 		log('error', 'queue_send_failed', { linkId, error });
 	}
 }
