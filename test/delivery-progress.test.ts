@@ -215,3 +215,23 @@ describe('PROGRESS.md: the remote MCP server (#9)', () => {
 		expect(lines.length).toBeGreaterThan(0);
 	});
 });
+
+describe('PROGRESS.md: the follow-ups of #9 (fu9, #41)', () => {
+	it('the Decisions log has an item with #41 and trusted-device', () => {
+		const decisions = items(section(progress, 'Decisions log')).filter((item) => item.includes('#41') && item.includes('trusted-device'));
+		expect(decisions.length, 'no Decisions log item with #41 and trusted-device').toBeGreaterThan(0);
+	});
+
+	it('the "14b. Remote MCP server" subsection has a fu9 (#41) paragraph', () => {
+		const mcp = subsection(progress, '14b. Remote MCP server');
+		expect(mcp, 'no ### 14b. Remote MCP server heading').not.toBe('');
+		expect(mcp).toContain('fu9 (#41)');
+	});
+
+	it('Commands for Ahmad has a fu9 (#41) row', () => {
+		const commands = section(progress, 'Commands for Ahmad');
+		expect(commands, 'no ## Commands for Ahmad heading').not.toBe('');
+		const lines = commands.split('\n').filter((l) => l.includes('fu9 (#41)'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});

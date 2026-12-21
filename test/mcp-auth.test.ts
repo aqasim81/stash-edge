@@ -1,11 +1,16 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isKnownHost } from '../src/oauth';
 import {
 	allLoggedLines,
 	callPath,
+	consentCookie,
 	consoleText,
+	CONSENT_HANDLE_FIELD,
 	exchangeCode,
 	fakeLimiter,
+	hiddenField,
+	listKvKeys,
 	makeMcpTestEnv,
 	MCP_CALLBACK,
 	MCP_ORIGIN,
@@ -13,20 +18,20 @@ import {
 	mcpInitialize,
 	mcpRpc,
 	mcpToken,
+	OTHER_ORIGIN,
 	pkcePair,
+	refreshAt,
 	registerClient,
 	spyOnConsole,
 	startConsent,
 	submitConsent,
 	type ConsentStart,
+	type TokenBody,
 } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
-
-/** A second host: the worker must name each request's own origin as the OAuth resource. */
-const OTHER_ORIGIN = 'https://other-host.test';
 
 /** The protected resource metadata path of `/mcp` (RFC 9728). */
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource/mcp';
@@ -276,14 +281,19 @@ describe('POST /authorize: the owner signs in', () => {
 		expect(logs).not.toContain(MCP_TEST_PASSWORD);
 	});
 
-	it('a wrong password does not use up the request: the right one with the same handle and cookie then answers 302 with a code', async () => {
+	it('a wrong password does not end the sign-in: the right one with the handle and cookie of the 401 page then answers 302 with a code (#41)', async () => {
 		spyOnConsole();
 		const t = makeMcpTestEnv();
 		const page = await openSignIn(t.env, { state: 'state-retry' });
 
 		const wrong = await submitConsent(t.env, { query: page.query, password: WRONG_PASSWORD, handle: page.handle, cookie: page.cookie });
 		expect(wrong.status).toBe(401);
-		const right = await submitConsent(t.env, { query: page.query, password: MCP_TEST_PASSWORD, handle: page.handle, cookie: page.cookie });
+		// Consent is approved before the password (#41), so the 401 page carries a new handle and a new consent cookie.
+		const handle = hiddenField(await wrong.text(), CONSENT_HANDLE_FIELD);
+		const cookie = consentCookie(wrong);
+		expect(handle, 'the 401 page has no handle').toEqual(expect.any(String));
+		expect(cookie, 'the 401 page sets no new consent cookie').toEqual(expect.any(String));
+		const right = await submitConsent(t.env, { query: page.query, password: MCP_TEST_PASSWORD, handle, cookie });
 
 		expect(right.status).toBe(302);
 		expect(locationParams(right)?.get('code')).toEqual(expect.any(String));
@@ -466,5 +476,290 @@ describe('the app routes need no token', () => {
 
 		expect(res.status).toBe(200);
 		expect(Array.isArray((await res.json<{ links?: unknown }>()).links)).toBe(true);
+	});
+});
+
+/** The OAuth limiter of the pool env (the simulated Rate Limiting binding), once `wrangler.jsonc` declares it (#41). */
+function realOauthLimiter(): RateLimit | undefined {
+	return (env as unknown as { OAUTH_LIMITER?: RateLimit }).OAUTH_LIMITER;
+}
+
+/** A random IP from the benchmarking range 198.18.0.0/15, so the real-limiter case has its own bucket. */
+function uniqueIp(): string {
+	const byte = (): number => Math.floor(Math.random() * 250) + 1;
+	return `198.18.${byte()}.${byte()}`;
+}
+
+/** A refusing `OAUTH_LIMITER` fake in an MCP test env (everything else as `makeMcpTestEnv`). */
+function refusingOauthEnv(): { testEnv: Env; limit: ReturnType<typeof fakeLimiter>['limit'] } {
+	const refusing = fakeLimiter(false);
+	const t = makeMcpTestEnv({ OAUTH_LIMITER: refusing.limiter });
+	return { testEnv: t.env, limit: refusing.limit };
+}
+
+describe('GET /authorize and POST /oauth/register are limited per IP by OAUTH_LIMITER (#41)', () => {
+	it('GET /authorize answers 429 too_many_requests with retry-after 60, no Set-Cookie and no consent written when OAUTH_LIMITER refuses', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const clientId = await registerClient(t.env);
+		const { challenge } = await pkcePair();
+		const { testEnv } = refusingOauthEnv();
+		const before = await listKvKeys(env.OAUTH_KV);
+
+		const { res } = await startConsent(testEnv, { clientId, challenge });
+
+		expect(res.status).toBe(429);
+		expect(res.headers.get('retry-after')).toBe('60');
+		expect(res.headers.getSetCookie()).toEqual([]);
+		expect(await listKvKeys(env.OAUTH_KV)).toEqual(before);
+	});
+
+	it('GET /authorize answers JSON { error: "too_many_requests" } when refused', async () => {
+		spyOnConsole();
+		const { testEnv } = refusingOauthEnv();
+
+		const res = await callPath(testEnv, '/authorize?client_id=x', { headers: { 'cf-connecting-ip': '203.0.113.60' } });
+
+		expect(res.status).toBe(429);
+		expect(await res.json()).toEqual({ error: 'too_many_requests' });
+	});
+
+	it('POST /oauth/register answers 429 and stores no client when OAUTH_LIMITER refuses', async () => {
+		spyOnConsole();
+		const { testEnv } = refusingOauthEnv();
+		const before = await listKvKeys(env.OAUTH_KV);
+
+		const res = await callPath(testEnv, '/oauth/register', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.61' },
+			body: JSON.stringify({
+				client_name: 'Refused client',
+				redirect_uris: [MCP_CALLBACK],
+				token_endpoint_auth_method: 'none',
+				grant_types: ['authorization_code', 'refresh_token'],
+				response_types: ['code'],
+			}),
+		});
+
+		expect(res.status).toBe(429);
+		expect(await res.json()).toEqual({ error: 'too_many_requests' });
+		expect(await listKvKeys(env.OAUTH_KV)).toEqual(before);
+	});
+
+	it('logs oauth_rate_limited with the path, never the IP or the query', async () => {
+		const spies = spyOnConsole();
+		const { testEnv } = refusingOauthEnv();
+		const ip = '203.0.113.62';
+		const secretQuery = 'client_id=query-secret-7c1e';
+
+		await callPath(testEnv, `/authorize?${secretQuery}`, { headers: { 'cf-connecting-ip': ip } });
+
+		const lines = allLoggedLines(spies).filter((line) => line.event === 'oauth_rate_limited');
+		expect(lines.length).toBe(1);
+		expect(JSON.stringify(lines[0])).toContain('/authorize');
+		const logs = consoleText(spies).join('\n');
+		expect(logs).not.toContain(ip);
+		expect(logs).not.toContain('query-secret-7c1e');
+	});
+
+	it('asks OAUTH_LIMITER for the key oauth:<cf-connecting-ip> on GET /authorize and POST /oauth/register', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+
+		await callPath(t.env, '/authorize?client_id=x', { headers: { 'cf-connecting-ip': '203.0.113.63' } });
+		await callPath(t.env, '/oauth/register', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.64' },
+			body: JSON.stringify({ client_name: 'Keyed client', redirect_uris: [MCP_CALLBACK], token_endpoint_auth_method: 'none' }),
+		});
+
+		expect(t.oauthLimiter.limit).toHaveBeenCalledWith({ key: 'oauth:203.0.113.63' });
+		expect(t.oauthLimiter.limit).toHaveBeenCalledWith({ key: 'oauth:203.0.113.64' });
+	});
+
+	it('POST /authorize, POST /oauth/token and /.well-known/ metadata do not call OAUTH_LIMITER', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const page = await openSignIn(t.env);
+		t.oauthLimiter.limit.mockClear();
+
+		const signIn = await submitConsent(t.env, { query: page.query, password: MCP_TEST_PASSWORD, handle: page.handle, cookie: page.cookie });
+		const code = locationParams(signIn)?.get('code');
+		expect(code).toEqual(expect.any(String));
+		const token = await exchangeCode(t.env, { code: code ?? '', clientId: page.clientId, verifier: page.verifier });
+		expect(token.status).toBe(200);
+		await callPath(t.env, RESOURCE_METADATA_PATH);
+		await callPath(t.env, '/.well-known/oauth-authorization-server');
+
+		expect(t.oauthLimiter.limit).not.toHaveBeenCalled();
+	});
+
+	it('the pool env has the OAUTH_LIMITER binding (wrangler.jsonc)', () => {
+		expect(realOauthLimiter()).toBeDefined();
+	});
+
+	it('with the real (simulated) limiter, one IP gets a 429 within 25 GET /authorize calls; another IP still gets 200', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const clientId = await registerClient(t.env);
+		const { challenge } = await pkcePair();
+		const limiter = realOauthLimiter();
+		expect(limiter, 'no OAUTH_LIMITER binding in the pool env').toBeDefined();
+		const real = { ...t.env, OAUTH_LIMITER: limiter } as unknown as Env;
+		const query = new URLSearchParams({
+			response_type: 'code',
+			client_id: clientId,
+			redirect_uri: MCP_CALLBACK,
+			code_challenge: challenge,
+			code_challenge_method: 'S256',
+			scope: 'stash',
+		}).toString();
+		const ip = uniqueIp();
+
+		const statuses: number[] = [];
+		for (let i = 0; i < 25 && !statuses.includes(429); i++) {
+			const res = await callPath(real, `/authorize?${query}`, { headers: { 'cf-connecting-ip': ip } });
+			await res.body?.cancel();
+			statuses.push(res.status);
+		}
+
+		expect(statuses, `statuses: ${statuses.join(', ')}`).toContain(429);
+		let other = uniqueIp();
+		while (other === ip) other = uniqueIp();
+		const res = await callPath(real, `/authorize?${query}`, { headers: { 'cf-connecting-ip': other } });
+		expect(res.status).toBe(200);
+	});
+});
+
+describe('a token issued without a resource parameter is bound to its own origin (#41)', () => {
+	/** Signs in on `origin` without `resource` in /authorize and /oauth/token; returns the token reply and the client. */
+	async function tokenWithoutResource(testEnv: Env, origin: string, scope = 'stash'): Promise<TokenBody & { clientId: string }> {
+		const clientId = await registerClient(testEnv, { origin });
+		const { verifier, challenge } = await pkcePair();
+		const page = await startConsent(testEnv, { clientId, challenge, scope, origin, resource: false });
+		expect(page.query).not.toContain('resource=');
+		expect(page.res.status).toBe(200);
+		const signIn = await submitConsent(testEnv, {
+			query: page.query,
+			password: MCP_TEST_PASSWORD,
+			handle: page.handle,
+			cookie: page.cookie,
+			origin,
+		});
+		const code = locationParams(signIn)?.get('code');
+		if (signIn.status !== 302 || !code) throw new Error(`sign-in answered ${signIn.status} without a code`);
+		const res = await exchangeCode(testEnv, { code, clientId, verifier, origin });
+		if (res.status !== 200) throw new Error(`POST /oauth/token answered ${res.status}: ${await res.text()}`);
+		return { ...(await res.json<TokenBody>()), clientId };
+	}
+
+	it('works on its own /mcp (200 tools/list) and gets 401 with WWW-Authenticate on the other origin', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const token = await tokenWithoutResource(t.env, MCP_ORIGIN);
+
+		const own = await mcpRpc(t.env, token.access_token, 'tools/list', {}, MCP_ORIGIN);
+		expect(own.res.status).toBe(200);
+		expect(own.message?.error).toBeUndefined();
+
+		const other = await mcpRpc(t.env, token.access_token, 'tools/list', {}, OTHER_ORIGIN);
+		expect(other.res.status).toBe(401);
+		expect(other.res.headers.get('www-authenticate') ?? '').toMatch(/^Bearer/i);
+	});
+
+	it("a refresh token from one origin, sent to the other origin's /oauth/token, gives no token that works on the other /mcp", async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const token = await tokenWithoutResource(t.env, MCP_ORIGIN, 'stash offline_access');
+		expect(token.refresh_token).toEqual(expect.any(String));
+
+		const res = await refreshAt(t.env, { refreshToken: token.refresh_token ?? '', clientId: token.clientId, origin: OTHER_ORIGIN });
+
+		if (res.status !== 200) {
+			expect(res.status).toBeGreaterThanOrEqual(400);
+			return;
+		}
+		const refreshed = await res.json<TokenBody>();
+		if (!refreshed.access_token) return;
+		const other = await mcpRpc(t.env, refreshed.access_token, 'tools/list', {}, OTHER_ORIGIN);
+		expect(other.res.status).toBe(401);
+	});
+});
+
+describe('only known hosts get an OAuth provider (#41)', () => {
+	const UNKNOWN = 'https://evil.example';
+
+	it.each([
+		['GET /.well-known/oauth-protected-resource/mcp', RESOURCE_METADATA_PATH, {}],
+		['POST /mcp', '/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }],
+		['GET /authorize', '/authorize?response_type=code&client_id=x', {}],
+		['GET /.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server', {}],
+	] as [string, string, RequestInit][])('%s on an unknown host answers 404 with no Set-Cookie', async (_label, path, init) => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+
+		const res = await callPath(t.env, path, init, UNKNOWN);
+
+		expect(res.status).toBe(404);
+		expect(res.headers.getSetCookie()).toEqual([]);
+	});
+
+	it('GET /authorize with a real client on an unknown host answers 404, sets no cookie and writes no consent', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const clientId = await registerClient(t.env);
+		const { challenge } = await pkcePair();
+		const before = await listKvKeys(env.OAUTH_KV);
+
+		const { res } = await startConsent(t.env, { clientId, challenge, origin: UNKNOWN });
+
+		expect(res.status).toBe(404);
+		expect(res.headers.getSetCookie()).toEqual([]);
+		expect(await listKvKeys(env.OAUTH_KV)).toEqual(before);
+	});
+
+	it.each([MCP_ORIGIN, OTHER_ORIGIN, 'http://localhost:8787', 'http://127.0.0.1:8787'])(
+		'serves the protected resource metadata on %s',
+		async (origin) => {
+			const t = makeMcpTestEnv();
+
+			const res = await callPath(t.env, RESOURCE_METADATA_PATH, {}, origin);
+
+			expect(res.status).toBe(200);
+			expect((await res.json<{ resource: string }>()).resource).toBe(`${origin}/mcp`);
+		},
+	);
+
+	it('a sign-in page opens on http://localhost:8787', async () => {
+		spyOnConsole();
+		const t = makeMcpTestEnv();
+		const origin = 'http://localhost:8787';
+		const clientId = await registerClient(t.env, { origin });
+		const { challenge } = await pkcePair();
+
+		const { res } = await startConsent(t.env, { clientId, challenge, origin });
+
+		expect(res.status).toBe(200);
+	});
+});
+
+describe('isKnownHost (#41)', () => {
+	it.each([
+		'stash-edge.aqasim81.workers.dev',
+		'pr-12-stash-edge-staging.aqasim81.workers.dev',
+		'stash-edge.stash-test.workers.dev',
+		'localhost',
+		'127.0.0.1',
+		'[::1]',
+	])('is true for %s', (host) => {
+		expect(isKnownHost(host)).toBe(true);
+	});
+
+	it.each(['example.com', 'evil.example', 'workers.dev.evil.com', 'evilworkers.dev', 'stash.test', ''])('is false for "%s"', (host) => {
+		expect(isKnownHost(host)).toBe(false);
+	});
+
+	it('matches what URL.hostname gives for [::1]', () => {
+		expect(isKnownHost(new URL('http://[::1]:8787/').hostname)).toBe(true);
 	});
 });

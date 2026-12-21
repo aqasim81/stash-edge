@@ -545,3 +545,94 @@ describe('GET /api/links', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 });
+
+/** An ISO time `minutes` ago. */
+function minutesAgo(minutes: number): string {
+	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
+}
+
+describe('POST /api/links: re-saving a link stuck in queued (#41)', () => {
+	it('a queued row 11 minutes old: 200, a new id, queued, a new created_at, one message with the new id, link_requeued logged', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		const oldId = crypto.randomUUID();
+		const url = `https://example.com/requeue-stuck/${oldId}`;
+		const old = minutesAgo(11);
+		await insertLink(oldId, url, old);
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link.id).not.toBe(oldId);
+		expect(link.status).toBe('queued');
+		expect(link.created_at > old).toBe(true);
+		expect(t.send).toHaveBeenCalledTimes(1);
+		expect(t.send).toHaveBeenCalledWith({ linkId: link.id, url });
+		expect(await countByUrl(url)).toBe(1);
+		const row = await findByUrl(url);
+		expect(row?.id).toBe(link.id);
+		expect(row?.status).toBe('queued');
+		const requeued = allLoggedLines(spies).filter((line) => line.event === 'link_requeued');
+		expect(requeued).toHaveLength(1);
+		expect(requeued[0].linkId).toBe(link.id);
+		expect(Object.values(requeued[0]), 'link_requeued does not name the old status queued').toContain('queued');
+		expectOnlySiteverify(fetchSpy, 1);
+	});
+
+	it("removes the stuck row's old id from the index too (harmless when it has no vector)", async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		const oldId = crypto.randomUUID();
+		const url = `https://example.com/requeue-stuck-vector/${oldId}`;
+		await insertLink(oldId, url, minutesAgo(30));
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		expect(t.index.deleteByIds).toHaveBeenCalledWith([oldId]);
+	});
+
+	it('a queued row 2 minutes old: 200, same id, unchanged, nothing sent', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		const id = crypto.randomUUID();
+		const url = `https://example.com/requeue-fresh/${id}`;
+		await insertLink(id, url, minutesAgo(2));
+		const before = await findByUrl(url);
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		expect((await res.json<{ link: Link }>()).link).toEqual(before);
+		expect(await findByUrl(url)).toEqual(before);
+		expect(t.send).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['processing', 11],
+		['processing', 60 * 24 * 365],
+		['done', 11],
+		['done', 2],
+	] as [Link['status'], number][])('a %s row %i minutes old: 200, unchanged, nothing sent', async (status, minutes) => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		const id = crypto.randomUUID();
+		const url = `https://example.com/requeue-${status}-${minutes}/${id}`;
+		await insertLink(id, url, minutesAgo(minutes));
+		await env.DB.prepare('UPDATE links SET status = ? WHERE id = ?').bind(status, id).run();
+		const before = await findByUrl(url);
+
+		const res = await postLink(t.env, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		expect((await res.json<{ link: Link }>()).link).toEqual(before);
+		expect(await findByUrl(url)).toEqual(before);
+		expect(t.send).not.toHaveBeenCalled();
+		expect(t.index.deleteByIds).not.toHaveBeenCalled();
+	});
+});

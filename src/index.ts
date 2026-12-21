@@ -4,7 +4,7 @@ import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { saveLink, type Link } from './links';
 import { log } from './log';
 import { handleLive } from './live';
-import { isOAuthPath, oauthProvider } from './oauth';
+import { handleOAuth, isOAuthPath } from './oauth';
 import { handleReindex } from './reindex';
 import { handleSearch } from './search';
 import { verifyTurnstile } from './turnstile';
@@ -19,7 +19,8 @@ export default {
 	/**
 	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex`, `GET /api/screenshots/:id` and
 	 * `GET /api/live` (the owner's agent socket); the MCP server and its OAuth paths (`/mcp`, `/authorize`, `/oauth/*`,
-	 * `/.well-known/oauth-*`) go to the OAuth provider for the request's origin; anything else is a 404. The SDK's agent
+	 * `/.well-known/oauth-*`) go to `handleOAuth` (a 404 on an unknown host, a per-IP limit on the sign-in page and
+	 * client registration, then the OAuth provider for the request's origin); anything else is a 404. The SDK's agent
 	 * router is not used, so no client can open an agent by name.
 	 */
 	async fetch(request, env, ctx): Promise<Response> {
@@ -27,7 +28,7 @@ export default {
 		const { pathname } = url;
 		const method = request.method;
 
-		if (isOAuthPath(pathname)) return oauthProvider(url.origin).fetch(request, env, ctx);
+		if (isOAuthPath(pathname)) return handleOAuth(request, env, ctx);
 		if (method === 'GET' && pathname === '/api/live') return handleLive(request, env);
 		if (method === 'GET' && pathname === '/api/links') return listLinks(env);
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env, ctx);

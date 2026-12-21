@@ -80,6 +80,12 @@
 			"namespace_id": "1009",
 			"simple": { "limit": 5, "period": 60 },
 		},
+		// OAuth (#41): 10 a minute per IP on `GET /authorize` and `POST /oauth/register` (each writes to OAUTH_KV).
+		{
+			"name": "OAUTH_LIMITER",
+			"namespace_id": "1011",
+			"simple": { "limit": 10, "period": 60 },
+		},
 	],
 	/**
 	 * StashAgent (#8): one Agents SDK chat agent per owner, a SQLite-backed Durable Object. It holds the page's
@@ -170,6 +176,11 @@
 					"namespace_id": "1009",
 					"simple": { "limit": 5, "period": 60 },
 				},
+				{
+					"name": "OAUTH_LIMITER",
+					"namespace_id": "1011",
+					"simple": { "limit": 10, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -238,6 +249,11 @@
 					"namespace_id": "1010",
 					"simple": { "limit": 5, "period": 60 },
 				},
+				{
+					"name": "OAUTH_LIMITER",
+					"namespace_id": "1012",
+					"simple": { "limit": 10, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -302,6 +318,11 @@
 						"name": "LOGIN_LIMITER",
 						"namespace_id": "1010",
 						"simple": { "limit": 5, "period": 60 },
+					},
+					{
+						"name": "OAUTH_LIMITER",
+						"namespace_id": "1012",
+						"simple": { "limit": 10, "period": 60 },
 					},
 				],
 				// A preview has its own StashAgent namespace (live feed and chat); the binding must be repeated here.

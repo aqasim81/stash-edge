@@ -1,7 +1,8 @@
 import { getAgentByName } from 'agents';
-import { OWNER, ownerAgent, type LinkStatus, type StashAgent } from './agent';
+import { ownerAgent, type LinkStatus, type StashAgent } from './agent';
 import { json } from './http';
 import { log } from './log';
+import { OWNER } from './owner';
 
 /**
  * `GET /api/live`: the page's WebSocket to the owner's agent (live statuses and the chat). Without `Upgrade:

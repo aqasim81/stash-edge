@@ -1,5 +1,7 @@
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { authorizeHandler, OFFLINE_SCOPE, STASH_SCOPE } from './authorize';
+import { json, notFound } from './http';
+import { log } from './log';
 import { mcpApiHandler } from './mcp';
 
 /** The MCP endpoint; also the OAuth resource's path. */
@@ -33,6 +35,44 @@ export function oauthProvider(origin: string): OAuthProvider<Env> {
 	});
 	providers.set(origin, provider);
 	return provider;
+}
+
+/**
+ * True for the hosts that get an OAuth provider: loopback for local dev (`[::1]` with brackets, as `URL.hostname`
+ * gives it) and `*.workers.dev` (production, staging and each `pr-<n>-…` preview; on `workers.dev` only the Worker's
+ * own host names reach it). Milestone 12 adds its custom domain here.
+ */
+export function isKnownHost(hostname: string): boolean {
+	return (
+		hostname === 'localhost' ||
+		hostname === '127.0.0.1' ||
+		hostname === '[::1]' ||
+		/^[a-z0-9-]+(\.[a-z0-9-]+)*\.workers\.dev$/.test(hostname)
+	);
+}
+
+/** True for the requests `OAUTH_LIMITER` counts: each writes to `OAUTH_KV` (a consent or a client). */
+function isLimitedOAuthRequest(method: string, pathname: string): boolean {
+	return (method === 'GET' && pathname === '/authorize') || (method === 'POST' && pathname === '/oauth/register');
+}
+
+/**
+ * Serves an OAuth path: an unknown host is a 404 before any provider is made; `GET /authorize` and
+ * `POST /oauth/register` are limited to 10 a minute per IP (`OAUTH_LIMITER`, else 429 with `retry-after: 60`);
+ * the rest goes to the provider for the request's origin.
+ */
+export async function handleOAuth(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+	const url = new URL(request.url);
+	if (!isKnownHost(url.hostname)) return notFound();
+	if (isLimitedOAuthRequest(request.method, url.pathname)) {
+		const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+		const { success } = await env.OAUTH_LIMITER.limit({ key: `oauth:${ip}` });
+		if (!success) {
+			log('warn', 'oauth_rate_limited', { path: url.pathname });
+			return json({ error: 'too_many_requests' }, 429, { 'retry-after': '60' });
+		}
+	}
+	return oauthProvider(url.origin).fetch(request, env, ctx);
 }
 
 /** True for the paths the OAuth provider answers: `/mcp`, `/authorize`, `/oauth/*` and `/.well-known/oauth-*`. */
