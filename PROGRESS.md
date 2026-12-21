@@ -326,6 +326,10 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - `STATS_LIMITER` 10 a minute per IP (#10): each uncached call is one of the Free plan's 10,000 daily read queries
   and one call with Ahmad's token. Alternative: a KV cache (KV writes are 1,000 a day on Free; the Cache API does not
   work on `workers.dev`).
+- Exception to "bound SQL parameters only" for `/api/stats` (#10): the Analytics Engine SQL API takes the query as
+  plain text with no bound parameters, and the table name is never a parameter in any SQL. Only the `METRICS_DATASET`
+  var goes into the text, after a `^[a-z0-9_]+$` check (else 503); nothing from the request does. Alternative: a
+  fixed allow-list of dataset names (a second place to edit per environment).
 
 - On a pull request preview the live feed stays `queued`-only, documented (fu8, #38): Workers Previews cannot be reached
   from another Worker, so the staging Workflow notifies only staging's own `StashAgent`. Alternatives: an HTTP callback
