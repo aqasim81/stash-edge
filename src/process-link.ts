@@ -38,7 +38,8 @@ const CONVERT_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '10 secon
 
 /**
  * Workers AI summary steps (through AI Gateway). The retries wait 30 s, then 60 s, so a 429 from the gateway's
- * 60-second rate-limit window is waited out instead of using up every attempt inside the same window.
+ * 60-second rate-limit window is waited out instead of using up every attempt inside the same window. Permanent
+ * Workers AI errors (3036, 5028, 5035) are thrown as `NonRetryableError` by `summarise` and skip the retries.
  */
 const SUMMARY_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '30 seconds', backoff: 'exponential' }, timeout: '1 minute' };
 
@@ -116,11 +117,11 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 		} catch (e) {
 			reason = (e as Error).message;
 		}
+		log('warn', 'summary_fallback', { linkId, gateway, reason });
 		try {
-			const fallback = await step.do('summarise (fallback)', SUMMARY_STEP, async () => {
-				log('warn', 'summary_fallback', { linkId, gateway, reason });
-				return { summary: await summarise(this.env.AI, FALLBACK_MODEL, gateway, linkId, input) };
-			});
+			const fallback = await step.do('summarise (fallback)', SUMMARY_STEP, async () => ({
+				summary: await summarise(this.env.AI, FALLBACK_MODEL, gateway, linkId, input),
+			}));
 			return fallback.summary;
 		} catch (e2) {
 			log('warn', 'summary_failed', { linkId, gateway, error: (e2 as Error).message });

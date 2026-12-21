@@ -125,18 +125,18 @@ From the docs-researcher, 2026-12-21.
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table above. Only `test/` is committed (`test: failing tests for #32`)
+- [x] 1. The test-writer writes the tests in the table above. Only `test/` is committed (`test: failing tests for #32`)
       while the new tests fail. Expected red until slices 2 to 5: the `isPermanentAiError` import (also in
       `npm run check`, as #29 noted: typed lint of `test/`), the static `as never` check, the `summary_fallback` log
       case, and the two PROGRESS.md cases. Criterion 5's case passes at once (the demo line already names `stash`);
       that is fine, it guards the line from now on. Do not weaken the tests or the lint config. Existing tests that
       change: `test/summary.test.ts` "rethrows a binding error unchanged" (3036 → 3040, see the table) and the
       `test/process-link.test.ts` 3036-both case (errors as `NonRetryableError`).
-- [ ] 2. `src/summary.ts`: `PERMANENT_AI_ERROR`, `isPermanentAiError`, the `NonRetryableError` wrap; the two typed
+- [x] 2. `src/summary.ts`: `PERMANENT_AI_ERROR`, `isPermanentAiError`, the `NonRetryableError` wrap; the two typed
       `ai.run` calls. `test/summary.test.ts` green.
-- [ ] 3. `src/process-link.ts`: `summary_fallback` logged before the fallback step; `SUMMARY_STEP` doc comment.
+- [x] 3. `src/process-link.ts`: `summary_fallback` logged before the fallback step; `SUMMARY_STEP` doc comment.
       `test/process-link.test.ts` green.
-- [ ] 4. PROGRESS.md: the two decisions log lines above, a note "fu5 (#32)" under milestone 8, the Commands for
+- [x] 4. PROGRESS.md: the two decisions log lines above, a note "fu5 (#32)" under milestone 8, the Commands for
       Ahmad row (copied in the plan stage). `test/delivery-progress.test.ts` green. `npm run check` and
       `npm test -- --run` green.
 - [ ] 5. (manual) Ahmad: try a dynamic route on `stash` (commands below). If Workers AI nodes work with a fallback,
@@ -189,6 +189,12 @@ the pull request. A decision marked OPEN stopped the run.
 4. **The `summary_fallback` log moves out of the step body** so the test can see it with the step mocked. Why: a
    mocked or cached step does not run its body. Alternative: an un-mocked fallback step with a fake `AI` binding in
    the Workflow test, which the test env does not support (the `AI` binding is the real one, `remoteBindings: false`).
+5. **Build: the two typed calls live in a small helper `runModel`**, which `summarise` wraps in one `try/catch` for
+   the `NonRetryableError`. Why: keeps the catch around the model call only, as the design asks, and both literal
+   calls (`ai.run(SUMMARY_MODEL`, `ai.run(FALLBACK_MODEL`) type-check without a cast. Alternative: the ternary inline
+   in `summarise`.
+6. **Build: the decisions log line of #32 names `dynamic route` and `#32` on the same line** (the test reads lines),
+   so the wording is "not an AI Gateway dynamic route (fu5, #32), until Ahmad has tried…". No change in meaning.
 
 ## Review notes
 

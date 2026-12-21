@@ -102,6 +102,9 @@ the MCP server (cache 1 day, 30 requests a minute sliding, logs on, authenticati
   and the link still ends `done`. `mark done` writes the summary.
 - The summary is at most three sentences and 600 characters (`cleanSummary`); the list shows it with `textContent`.
 - Open: Ahmad's checks after the CI deploy and locally (Commands for Ahmad, 8).
+- fu5 (#32): permanent Workers AI errors (3036, 5028, 5035) skip the step retries (`NonRetryableError`); the fallback
+  still runs. `summarise` makes two typed `ai.run` calls; `summary_fallback` is logged before the fallback step. Open:
+  Ahmad's trial of a `dynamic/summary` route on `stash` and the check after the CI deploy (Commands for Ahmad, fu5).
 
 ### 7. Browser Run + R2: built (#4)
 
@@ -179,6 +182,14 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - Gateway cache 1 day, rate limit 30 a minute (sliding) as the spend cap (#5): a re-saved page is answered from the
   cache; 30 a minute covers a batch of 10 links (at most 2 calls each) and stops a runaway loop; on Workers Free the
   10,000 daily neurons are a hard cap anyway. Alternative: the gateway's `spend_limits` in dollars.
+- Permanent Workers AI errors (3036, 5028, 5035) are `NonRetryableError` in `summarise` (fu5, #32): retrying a gone
+  model, a Paid-only model or used-up daily neurons only waits 90 s for the same answer. Matched by code or by the
+  documented text, since the message format is not guaranteed. The fallback still runs after any error. Alternative:
+  a retry-delay function per error (Workflows 2026-07-09), which still spends the attempts.
+- The fallback model stays a second Workflow step, not an AI Gateway dynamic route (fu5, #32), until Ahmad has
+  tried a `dynamic/summary` route with Workers AI nodes on `stash`: the docs still do not confirm Workers AI as a
+  route node, and an unattended run cannot test a route before deploy. Alternative: build `dynamic/summary` now and
+  call it from one step.
 
 - A failed screenshot still fails the link (fu4, #29): PRD section 7 defines `done` as including a screenshot; the
   pacing below makes a 429 failure rare. Alternative: an optional screenshot (`screenshot_key` NULL and no image in the
