@@ -185,6 +185,12 @@ A preview runs the pull request's code on the staging data, never on production:
 `stash-links-staging` and Workflow `process-link-staging`. Previews do not consume queues, so links saved in a preview
 are processed by the deployed staging Worker, which runs `main`'s code.
 
+## Learn more
+
+The [Stash guide](https://aqasim81.github.io/stash-edge/) (source in [docs/guide/](docs/guide/index.html)) has three
+pages: the Cloudflare services and their limits, a walkthrough of one link from Save to `done` with self-check
+questions, and how the app was built with AI.
+
 ## How it was built
 
 Built with Claude Code under a written harness: [CLAUDE.md](CLAUDE.md) sets the rules (one milestone at a time,
