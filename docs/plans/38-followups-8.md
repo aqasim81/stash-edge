@@ -158,12 +158,12 @@ any outside call.
 
 ## Slices
 
-- [ ] 1. `GUARDRAILS_BLOCK` tightened in `src/summary.ts`; `test/summary.test.ts` and the retrieval case of
+- [x] 1. `GUARDRAILS_BLOCK` tightened in `src/summary.ts`; `test/summary.test.ts` and the retrieval case of
       `test/chat.test.ts` green; `test/process-link.test.ts` and `test/search-index.test.ts` still green.
-- [ ] 2. `REFUSALS` and `historyMessages` in `src/chat.ts`; the history cases of `test/chat.test.ts` green.
-- [ ] 3. Queued ids refused in `src/agent.ts`; `test/agent.test.ts` green.
-- [ ] 4. `checkQuestion` in `public/chat-view.js`, used by `public/app.js`; `test/live-view.test.ts` green.
-- [ ] 5. PROGRESS.md: the fu8 paragraph in "10+14. StashAgent", decisions log lines (Design), the Commands for Ahmad
+- [x] 2. `REFUSALS` and `historyMessages` in `src/chat.ts`; the history cases of `test/chat.test.ts` green.
+- [x] 3. Queued ids refused in `src/agent.ts`; `test/agent.test.ts` green.
+- [x] 4. `checkQuestion` in `public/chat-view.js`, used by `public/app.js`; `test/live-view.test.ts` green.
+- [x] 5. PROGRESS.md: the fu8 paragraph in "10+14. StashAgent", decisions log lines (Design), the Commands for Ahmad
       rows; `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
 - [ ] 6. (manual) After Guardrails are on `stash` (#8's Commands for Ahmad): check AI Gateway → `stash` → Logs for
       P1 blocks of summaries and embeddings; if many, set P1 to FLAG on `stash` and note it in the decisions log
@@ -225,6 +225,16 @@ the pull request. A decision marked OPEN stopped the run.
    capitalisation but never print the full binding string, and a Workflow step may put `NonRetryableError: ` first.
    Alternative: case-insensitive, or the prefix required.
 
+## Build notes
+
+- Build session 1 (2026-12-21): slices 1–5 done; 843 tests and `npm run check` green. Slices 6 and 7 are manual.
+- Risk "two quick frames with the same new id": checked by a test in `test/agent.test.ts` (two sockets, one new id,
+  back to back): at most one is answered and stored. No gap found, so no follow-up.
+- Risk "end-to-end queued test flaky": the end-to-end case (A held, B queued, tab 2 reuses B's id → `refused`, B keeps
+  its text) runs reliably in the Workers pool and is kept alongside the patched `_queuedMessageIds` case.
+- `historyMessages`: a refusal drops the question just before it only when that question was kept and came right
+  before it; empty questions count as refused (as `answerChat` replies `noQuestion` to them).
+
 ## Review notes
 
 Filled in by the plan-reviewer and by Ahmad.
@@ -256,3 +266,10 @@ Suggestions:
 
 Changes after the review (Claude, wording only): all five taken: 1, 2 and 4 as Risks (the build checks 1 with a test
 case); 3 and 5 in the test rows.
+
+### Ship review (2026-12-21)
+
+- Simplify: no changes; the diff was already minimal. `npm run check` and 843 tests green.
+- Reviewer subagent: READY TO COMMIT, no must-fix. Suggestions left as they are (already in Risks): a kept question
+  whose reply is dropped can give two user messages in a row; `REFUSALS` match by exact `REPLY` text. AI_NOTES.md
+  has a line for #8's loose Guardrails match and its slice-then-filter history.

@@ -68,30 +68,60 @@ function sourceBlock(source: SearchResult, n: number): string {
 	return `${linkLine(source, n)}\n${source.summary ?? ''}`.trimEnd();
 }
 
-/**
- * An earlier message as history: an assistant reply without its `Links used:` list and `[n]` citations (they number an
- * older retrieval); a user question longer than `MAX_QUESTION_CHARS` (refused, never answered) is left out as `''`.
- */
+/** The replies that never answered a question (a refusal); `nothingFound` and `noAnswer` are real replies. */
+const REFUSALS: ReadonlySet<string> = new Set([REPLY.tooLong, REPLY.tooMany, REPLY.blocked, REPLY.unavailable, REPLY.noQuestion]);
+
+/** An assistant reply as history: without its `Links used:` list and `[n]` citations (they number an older retrieval). */
 function historyText(message: UIMessage): string {
-	const text = messageText(message);
-	if (message.role === 'user') return text.length > MAX_QUESTION_CHARS ? '' : text;
-	return text
+	return messageText(message)
 		.split('\n\nLinks used:')[0]
 		.replace(/\s*\[\d+\]/g, '')
 		.trim();
 }
 
+/** Whether a user question was refused unread: empty or longer than `MAX_QUESTION_CHARS`. */
+function isRefusedQuestion(text: string): boolean {
+	return text === '' || text.length > MAX_QUESTION_CHARS;
+}
+
 /**
- * The messages for the model: the system prompt with the numbered sources, the last `HISTORY_MESSAGES` earlier
- * messages as plain text (`historyText`), then the question.
+ * The earlier messages for the model, in order: a refused question is left out with the reply after it, a refusal
+ * (`REFUSALS`) with the question just before it; empty replies and a reply right after another kept reply are left
+ * out. Then the last `HISTORY_MESSAGES` of what is kept.
+ */
+function historyMessages(history: readonly UIMessage[]): PromptMessage[] {
+	const kept: PromptMessage[] = [];
+	let skipReply = false;
+	let questionKept = false;
+	for (const message of history) {
+		if (message.role === 'user') {
+			const text = messageText(message);
+			skipReply = isRefusedQuestion(text);
+			questionKept = !skipReply;
+			if (questionKept) kept.push({ role: 'user', content: text });
+		} else if (message.role === 'assistant') {
+			const wasSkipped = skipReply;
+			const afterQuestion = questionKept;
+			skipReply = questionKept = false;
+			if (wasSkipped) continue;
+			if (REFUSALS.has(messageText(message))) {
+				if (afterQuestion) kept.pop();
+				continue;
+			}
+			const text = historyText(message);
+			if (text !== '' && kept.at(-1)?.role !== 'assistant') kept.push({ role: 'assistant', content: text });
+		}
+	}
+	return kept.slice(-HISTORY_MESSAGES);
+}
+
+/**
+ * The messages for the model: the system prompt with the numbered sources, the earlier messages
+ * (`historyMessages`), then the question.
  */
 export function chatPrompt(question: string, sources: readonly SearchResult[], history: readonly UIMessage[]): PromptMessage[] {
 	const links = sources.map((source, i) => sourceBlock(source, i + 1)).join('\n\n');
-	const earlier = history
-		.filter((message) => message.role === 'user' || message.role === 'assistant')
-		.slice(-HISTORY_MESSAGES)
-		.map((message) => ({ role: message.role as 'user' | 'assistant', content: historyText(message) }))
-		.filter((message) => message.content !== '');
+	const earlier = historyMessages(history);
 	return [{ role: 'system', content: `${SYSTEM_PROMPT}\n\nSaved links:\n\n${links}` }, ...earlier, { role: 'user', content: question }];
 }
 

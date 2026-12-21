@@ -134,6 +134,13 @@ required peers `@modelcontextprotocol/client` and `zod`.
   yet: both are Ahmad's dashboard steps (Commands for Ahmad, 10+14; production only after the CI deploy).
 - Open: Ahmad's steps above and the checks after the CI deploy and locally.
 
+fu8 (#38): On a pull request preview the live feed shows only `queued`: the staging Workflow notifies staging's own
+`StashAgent`, never the preview's (Workers Previews cannot be reached from another Worker). Reload the page to see
+`processing`, `done` or `failed`. Production and staging are not affected. Also: a question id still queued is refused
+like a stored one; only the documented Guardrails messages count as blocks; refused chat turns stay out of the history
+(up to 6 real messages); the page's "one question at a time" check is `checkQuestion` in `public/chat-view.js`. P1
+stays BLOCK on `stash` until Ahmad's log check (Commands for Ahmad).
+
 ### 9. Vectorize + KV: built (#6)
 
 Done, each with offline tests (`test/search-index.test.ts`, `test/search.test.ts`, `test/search-view.test.ts`,
@@ -241,6 +248,20 @@ Done: all items below, each with a test (`test/queue.test.ts`, `test/fetch-page.
 
 Write one line per decision: what, why, what the alternative was. These are the answers to "why did you choose X?".
 
+- On a pull request preview the live feed stays `queued`-only, documented (fu8, #38): Workers Previews cannot be reached
+  from another Worker, so the staging Workflow notifies only staging's own `StashAgent`. Alternatives: an HTTP callback
+  from staging to the preview URL (a new public endpoint with a secret); the page polls `/api/links` while a link is
+  pending (extra D1 reads in production too).
+- Queued question ids are refused like stored ones, through the SDK's `_queuedMessageIds()` (fu8, #38): a tab cannot
+  overwrite a question still waiting in ai-chat's queue. Alternative: read-only sockets (a read-only tab could not ask).
+- Guardrails match only the documented `2016|2017: Prompt|Response blocked`, case-sensitive (fu8, #38): a D1 or
+  Vectorize error holding 2016 and "blocked" is no block. Alternative: also require the `AiGatewayError:` prefix (no
+  page prints the full string, and a step prefix may come first).
+- A refused chat turn (empty, over-long, too many, blocked, unavailable) is left out of the history with its question;
+  the history keeps up to 6 real messages, never two replies in a row (fu8, #38): a blocked question kept in the
+  history would block the next ones. Alternative: drop only over-long questions and their replies.
+- P1 stays BLOCK on `stash` until Ahmad's log check (fu8, #38). Alternatives: FLAG now; a chat-only gateway (changes PRD
+  6.7b).
 - `StashAgent extends AIChatAgent` (`@cloudflare/ai-chat`), one per owner by `getAgentByName(env.STASH_AGENT,
 'owner')` (#8): the issue and PRD 6.6 ask for the Agents SDK chat agent class; it brings SQLite message history and
   hibernatable WebSockets. Alternative: plain `Agent` with our own JSON chat frames.

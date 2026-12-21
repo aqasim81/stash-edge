@@ -1,5 +1,5 @@
 import { readBotToken, resetBotCheck } from './bot-check.js';
-import { chatRequestFrame, chatTexts } from './chat-view.js';
+import { chatRequestFrame, chatTexts, checkQuestion } from './chat-view.js';
 import { linkView } from './link-view.js';
 import { liveUrl, readLiveMessage, reconnectDelay } from './live.js';
 import { readReply } from './reply.js';
@@ -190,16 +190,12 @@ function connectLive() {
  */
 function askQuestion(event) {
 	event.preventDefault();
-	const text = $('question').value.trim();
-	if (!text) return;
-	if (socket?.readyState !== WebSocket.OPEN) {
-		$('conversation').append(chatItem({ role: 'error', text: 'Not connected. Try again in a moment.' }));
+	const check = checkQuestion($('question').value, { connected: socket?.readyState === WebSocket.OPEN, pending: pendingReply !== null });
+	if (!check.ok) {
+		if (check.message) $('conversation').append(chatItem({ role: 'error', text: check.message }));
 		return;
 	}
-	if (pendingReply) {
-		$('conversation').append(chatItem({ role: 'error', text: 'Wait for the answer, then ask again.' }));
-		return;
-	}
+	const text = check.text;
 	const message = { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] };
 	socket.send(JSON.stringify(chatRequestFrame(crypto.randomUUID(), [message])));
 	pendingReply = chatItem({ role: 'assistant', text: '' });
