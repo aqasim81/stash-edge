@@ -1,6 +1,6 @@
 /* global __ENV */
 // k6 save limit (#13, PRD 6.10): 40 saves from one virtual user show POST /api/links answering 429 after about 20.
-// Run: k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.<subdomain>.workers.dev load/save.js
+// Run: k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.aqasim81.workers.dev load/save.js
 import http from 'k6/http';
 import { check } from 'k6';
 import exec from 'k6/execution';

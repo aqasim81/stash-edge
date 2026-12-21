@@ -7,12 +7,16 @@
 
 /** `https://<host>` with at most a trailing `/`: no path, port, query, fragment or credentials. */
 const BARE_ORIGIN = /^https:\/\/([a-z0-9.-]+)\/?$/;
-/** Host of a pull request preview of the staging Worker (Workers Previews alias `pr-<n>`). */
-const PREVIEW_HOST = /^pr-\d+-stash-edge-staging\.[a-z0-9-]+\.workers\.dev$/;
-/** Host of the staging Worker itself; only with `ALLOW_TARGET=staging`. */
-const STAGING_HOST = /^stash-edge-staging\.[a-z0-9-]+\.workers\.dev$/;
+/** Host of a pull request preview of the staging Worker (Workers Previews alias `pr-<n>`), on our account only. */
+const PREVIEW_HOST = /^pr-\d+-stash-edge-staging\.aqasim81\.workers\.dev$/;
+/** Host of the staging Worker itself, on our account only; only with `ALLOW_TARGET=staging`. */
+const STAGING_HOST = /^stash-edge-staging\.aqasim81\.workers\.dev$/;
 /** What to pass, shown in every refusal. */
-const USAGE = 'pass -e BASE_URL=https://pr-<n>-stash-edge-staging.<subdomain>.workers.dev (a pull request preview)';
+const USAGE = 'pass -e BASE_URL=https://pr-<n>-stash-edge-staging.aqasim81.workers.dev (a pull request preview)';
+/** Highest share of failed requests (status other than 200 and 429) a `read.js` row may have; as the k6 threshold. */
+const MAX_ERROR_RATE = 0.01;
+/** Highest share of searches answered 429: with a warm cache almost none should reach SEARCH_LIMITER. */
+const MAX_LIMITED_SHARE = 0.1;
 
 /** Plain-word queries that match the sample links of docs/CHECKLIST.md; 3 stay under SEARCH_LIMITER's 10 a minute. */
 export const SEARCH_QUERIES = Object.freeze(['cloudflare workers', 'storage', 'workflows']);
@@ -74,7 +78,17 @@ export function readReport(data) {
 }
 
 /**
- * One `read.js` row. `links` passes with p95 < 300 ms and no 5xx; `search` (no latency target) with no 5xx.
+ * A share as a percentage with two decimals.
+ * @param {number} share Between 0 and 1.
+ * @returns {string}
+ */
+function percent(share) {
+	return `${(share * 100).toFixed(2)}%`;
+}
+
+/**
+ * One `read.js` row. Every row needs an error rate under 1% and no 5xx; `links` also p95 < 300 ms; `search` (no
+ * latency target) also at most 10% of searches answered 429.
  * @param {Summary} data k6 summary.
  * @param {string} name Endpoint tag: `links` or `search`.
  * @returns {string}
@@ -84,12 +98,13 @@ function readRow(data, name) {
 	const p95 = metricValue(data, `http_req_duration{name:${name}}`, 'p(95)');
 	const rate = metricValue(data, `http_req_failed{name:${name}}`, 'rate') ?? 0;
 	const serverErrors = metricValue(data, `server_errors{name:${name}}`, 'count') ?? 0;
+	const limitedShare = requests > 0 ? (metricValue(data, `limited{name:${name}}`, 'count') ?? 0) / requests : 0;
 	const isLinks = name === 'links';
-	const latencyOk = !isLinks || (p95 !== undefined && p95 < 300);
-	const passed = latencyOk && serverErrors === 0;
-	const target = isLinks ? 'p95 < 300 ms, no 5xx' : 'no 5xx (p95 reported)';
+	const endpointOk = isLinks ? p95 !== undefined && p95 < 300 : limitedShare <= MAX_LIMITED_SHARE;
+	const passed = endpointOk && rate < MAX_ERROR_RATE && serverErrors === 0;
+	const target = isLinks ? 'p95 < 300 ms, errors < 1%, no 5xx' : 'errors < 1%, 429 ≤ 10%, no 5xx (p95 reported)';
 	const p95Text = p95 === undefined ? 'n/a' : `${Math.round(p95)} ms`;
-	const cells = [`GET /api/${name}`, requests, p95Text, `${(rate * 100).toFixed(2)}%`, serverErrors, target];
+	const cells = [`GET /api/${name}`, requests, p95Text, percent(rate), percent(limitedShare), serverErrors, target];
 	return `| ${cells.join(' | ')} | ${passed ? 'pass' : 'fail'} |`;
 }
 

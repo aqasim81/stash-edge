@@ -161,6 +161,11 @@ describe('targetUrl: only our own preview (PRD 6.10)', () => {
 		expect(() => targetUrl({ BASE_URL: 'https://pr-12-stash-edge-staging.example.com' })).toThrow();
 	});
 
+	it('refuses a preview or staging host on another account’s workers.dev subdomain', () => {
+		expect(() => targetUrl({ BASE_URL: 'https://pr-12-stash-edge-staging.someoneelse.workers.dev' })).toThrow();
+		expect(() => targetUrl({ BASE_URL: 'https://stash-edge-staging.someoneelse.workers.dev', ALLOW_TARGET: 'staging' })).toThrow();
+	});
+
 	it('accepts staging only with ALLOW_TARGET=staging', () => {
 		expect(() => targetUrl({ BASE_URL: STAGING })).toThrow();
 		expect(() => targetUrl({ BASE_URL: STAGING, ALLOW_TARGET: 'yes' })).toThrow();
@@ -225,6 +230,33 @@ describe('readReport: p95, error rate and 5xx against the targets', () => {
 		const search = row(report, 'search');
 		expect(search).toMatch(/900/);
 		expect(passes(search)).toBe(true);
+	});
+
+	it('links fails when every response failed fast without a 5xx (for example 403 behind Access)', () => {
+		const links = row(readReport(readSummary({ count: 3000, p95: 40, rate: 1, serverErrors: 0 })), 'links');
+		expect(links).toMatch(/100\.00%/);
+		expect(fails(links)).toBe(true);
+	});
+
+	it('search fails with an error rate of 1% or more', () => {
+		const report = readReport(
+			readSummary({ count: 3000, p95: 250, rate: 0, serverErrors: 0 }, { count: 3000, p95: 120, rate: 0.01, serverErrors: 0 }),
+		);
+		expect(fails(row(report, 'search'))).toBe(true);
+	});
+
+	it('search shows the share of 429s and fails when more than 10% were limited', () => {
+		const data = readSummary({ count: 3000, p95: 250, rate: 0, serverErrors: 0 });
+		data.metrics['limited{name:search}'] = { values: { count: 2700 } };
+		const search = row(readReport(data), 'search');
+		expect(search).toMatch(/90\.00%/);
+		expect(fails(search)).toBe(true);
+	});
+
+	it('search passes with a few 429s', () => {
+		const data = readSummary({ count: 3000, p95: 250, rate: 0, serverErrors: 0 });
+		data.metrics['limited{name:search}'] = { values: { count: 30 } };
+		expect(passes(row(readReport(data), 'search'))).toBe(true);
 	});
 
 	it('a missing links p95 shows "n/a" and fails', () => {
@@ -339,6 +371,8 @@ describe('load/read.js: 50 virtual users for 2 minutes on GET /api/links and GET
 		'http_req_failed{name:search}',
 		'server_errors{name:links}',
 		'server_errors{name:search}',
+		'limited{name:links}',
+		'limited{name:search}',
 	])('names the sub-metric %s in a threshold, so readReport sees it', (key) => {
 		expect(read).toMatch(new RegExp(`${q(key)}\\s*:\\s*\\[`));
 	});

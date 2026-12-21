@@ -291,6 +291,13 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
    the jslib `URL` in `read.js` and `save.js` and pass it in. The `k6-summary` jslib stays at `0.0.2`, the version the
    k6 custom-summary docs still use (`0.1.0` exists, without release notes); k6 is now 2.x, so Ahmad notes the version.
 
+10. **Code review: a `read.js` row also needs an error rate under 1%; search also fails above 10% 429s; the target
+    host is pinned to the `aqasim81` subdomain.** Why: a fast 401/403 on every request (for example behind Access)
+    passed with no 5xx; a search run that was mostly 429 passed too; and any account's `pr-<n>-stash-edge-staging`
+    Worker passed the guard. The 1% matches the k6 threshold; 10% is a judgement (with the cache warmed in `setup()`,
+    almost no search should reach the limiter). The report gets a `429` column. Alternative: report the 429 share
+    without failing on it; read the subdomain from `-e SUBDOMAIN` instead of pinning it.
+
 ## Review notes
 
 Filled in by the plan-reviewer and by Ahmad.

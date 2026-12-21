@@ -1,6 +1,6 @@
 /* global __ENV, __ITER */
 // k6 read load (#13, PRD 6.10): 50 virtual users for 2 minutes on GET /api/links and GET /api/search.
-// Run: k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.<subdomain>.workers.dev load/read.js
+// Run: k6 run -e BASE_URL=https://pr-<n>-stash-edge-staging.aqasim81.workers.dev load/read.js
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 import exec from 'k6/execution';
@@ -35,6 +35,8 @@ export const options = {
 		server_errors: ['count==0'],
 		'server_errors{name:links}': ['count==0'],
 		'server_errors{name:search}': ['count==0'],
+		'limited{name:links}': ['count>=0'],
+		'limited{name:search}': ['count>=0'],
 	},
 };
 

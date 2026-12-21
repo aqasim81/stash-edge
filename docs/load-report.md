@@ -11,8 +11,9 @@ preview and fills in the tables below.
   approximately and per location, so the first 429 may come a few saves after 21; the run passes when 429s come at all,
   some saves were accepted and there is no 5xx.
 
-Target rule: only a pull request preview `https://pr-<n>-stash-edge-staging.<subdomain>.workers.dev` (staging bindings,
-Turnstile test keys). The scripts refuse production, localhost and any other host; staging itself needs
+Target rule: only a pull request preview `https://pr-<n>-stash-edge-staging.aqasim81.workers.dev` (staging bindings,
+Turnstile test keys). The scripts refuse production, localhost, another account's subdomain and any other host; staging
+itself needs
 `-e ALLOW_TARGET=staging`.
 
 ## Commands
@@ -30,12 +31,13 @@ Each run writes its rows to `/tmp/stash-load-read.md` and `/tmp/stash-load-save.
 
 ## read.js: 50 virtual users for 2 minutes
 
-Error rate counts every status other than 200 and 429 (a 429 is `SEARCH_LIMITER` on a cache miss, expected).
+Error rate counts every status other than 200 and 429 (a 429 is `SEARCH_LIMITER` on a cache miss, expected). The
+429 column is the share of requests the limiter refused; with a warm cache, search fails above 10%.
 
-| Endpoint        | Requests | p95 | Error rate | 5xx | Target                | Result |
-| --------------- | -------- | --- | ---------- | --- | --------------------- | ------ |
-| GET /api/links  |          |     |            |     | p95 < 300 ms, no 5xx  |        |
-| GET /api/search |          |     |            |     | no 5xx (p95 reported) |        |
+| Endpoint        | Requests | p95 | Error rate | 429 | 5xx | Target                                        | Result |
+| --------------- | -------- | --- | ---------- | --- | --- | --------------------------------------------- | ------ |
+| GET /api/links  |          |     |            |     |     | p95 < 300 ms, errors < 1%, no 5xx             |        |
+| GET /api/search |          |     |            |     |     | errors < 1%, 429 ≤ 10%, no 5xx (p95 reported) |        |
 
 ## save.js: 40 saves from one virtual user
 
