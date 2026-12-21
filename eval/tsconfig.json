@@ -1,0 +1,8 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"types": ["../worker-configuration.d.ts", "node"]
+	},
+	"include": ["./*.ts", "./*.mts", "../worker-configuration.d.ts"],
+	"exclude": []
+}

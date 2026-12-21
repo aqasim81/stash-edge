@@ -10,7 +10,8 @@
 		"cf-typegen": "wrangler types",
 		"lint": "eslint .",
 		"format": "prettier --write .",
-		"check": "tsc --noEmit && tsc -p test/tsconfig.json && eslint . && prettier --check ."
+		"eval": "vitest run --config eval/vitest.config.mts",
+		"check": "tsc --noEmit && tsc -p test/tsconfig.json && tsc -p eval/tsconfig.json && eslint . && prettier --check ."
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "^1.4.3",

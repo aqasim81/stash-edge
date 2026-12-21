@@ -1,0 +1,13 @@
+/**
+ * The config of `npm run eval` (#7): only the Workers AI binding and the staging AI Gateway, read by
+ * `getPlatformProxy` in `eval/summary.eval.ts`. No `main`: the Worker's code never runs. Keep the compatibility date
+ * and flags equal to `wrangler.jsonc`.
+ */
+{
+	"$schema": "../node_modules/wrangler/config-schema.json",
+	"name": "stash-edge-eval",
+	"compatibility_date": "2026-11-29",
+	"compatibility_flags": ["nodejs_compat"],
+	"ai": { "binding": "AI" },
+	"vars": { "AI_GATEWAY": "stash-staging" },
+}
