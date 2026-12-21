@@ -2,30 +2,34 @@
  * T6 (#7): static checks on the `npm run eval` wiring. The eval runs in Node (its own Vitest config), never in the
  * default test run or CI, and writes a Prettier-formatted `docs/eval-report.md`.
  *
- * Files that this issue adds are read with `import.meta.glob` (eager, `?raw`), so a missing file fails its own case.
+ * Files are read with plain `?raw` imports. (An eager `import.meta.glob` was used while the files did not exist yet,
+ * but Vitest's fs module cache kept its old, empty result after the files were written.)
  */
 import { describe, expect, it } from 'vitest';
+import checklistText from '../docs/CHECKLIST.md?raw';
+import evalReportText from '../docs/eval-report.md?raw';
+import evalWorkflowsStubText from '../eval/workflows-stub.ts?raw';
+import evalRunnerText from '../eval/summary.eval.ts?raw';
+import evalTsconfigText from '../eval/tsconfig.json?raw';
+import evalVitestConfigText from '../eval/vitest.config.mts?raw';
+import evalWranglerText from '../eval/wrangler.jsonc?raw';
 import packageText from '../package.json?raw';
 import vitestConfigText from '../vitest.config.mts?raw';
 import wranglerText from '../wrangler.jsonc?raw';
 import { parseJsonc } from './jsonc';
 
-/** The new files of #7, by path relative to this file; a file not written yet is missing. */
-const files = import.meta.glob<string>(
-	[
-		'../eval/wrangler.jsonc',
-		'../eval/vitest.config.mts',
-		'../eval/summary.eval.ts',
-		'../eval/workflows-stub.ts',
-		'../eval/tsconfig.json',
-		'../docs/eval-report.md',
-		// An existing file, so the sanity case below proves the glob reads files at all.
-		'../docs/CHECKLIST.md',
-	],
-	{ query: '?raw', import: 'default', eager: true },
-);
+/** The files of #7, by path relative to this file. */
+const files: Record<string, string> = {
+	'../eval/wrangler.jsonc': evalWranglerText,
+	'../eval/vitest.config.mts': evalVitestConfigText,
+	'../eval/summary.eval.ts': evalRunnerText,
+	'../eval/workflows-stub.ts': evalWorkflowsStubText,
+	'../eval/tsconfig.json': evalTsconfigText,
+	'../docs/eval-report.md': evalReportText,
+	'../docs/CHECKLIST.md': checklistText,
+};
 
-/** The text of a new file, or '' when it does not exist (the assertion names the file). */
+/** The text of a file (the assertion names the file when it is missing or empty). */
 function read(path: string): string {
 	const text = files[path];
 	expect(text, `${path.slice(3)} does not exist`).toEqual(expect.any(String));
@@ -45,7 +49,7 @@ type WranglerConfig = {
 
 const mainConfig = parseJsonc<WranglerConfig>(wranglerText);
 
-describe('import.meta.glob reads files (sanity check for the cases below)', () => {
+describe('raw imports read files (sanity check for the cases below)', () => {
 	it('finds docs/CHECKLIST.md with its # Sample URLs section', () => {
 		expect(read('../docs/CHECKLIST.md')).toContain('# Sample URLs');
 	});

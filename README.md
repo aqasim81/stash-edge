@@ -81,12 +81,16 @@ npx wrangler d1 migrations apply my-stash --local
 npm run dev
 ```
 
-| Command             | Purpose                |
-| ------------------- | ---------------------- |
-| `npm run dev`       | local dev server       |
-| `npm test -- --run` | tests                  |
-| `npm run check`     | types, lint and format |
-| `npm run eval`      | AI summary evaluation  |
+| Command             | Purpose                                               |
+| ------------------- | ----------------------------------------------------- |
+| `npm run dev`       | local dev server                                      |
+| `npm test -- --run` | tests                                                 |
+| `npm run check`     | types, lint and format                                |
+| `npm run eval`      | AI summary evaluation ([report](docs/eval-report.md)) |
+
+**Summary quality:** `npm run eval` sends the sample URLs of `docs/CHECKLIST.md` through the summary step and checks
+each summary (not empty, at most three sentences, shares a keyword with the page title); the target is 90% passing all
+checks. Latest result: not run yet, see the [evaluation report](docs/eval-report.md).
 
 ## Connect an MCP client
 

@@ -22,8 +22,8 @@
  * - `passRates(results)` -> `{ evaluated, unreadable: number; notEmpty, maxThreeSentences, sharesKeyword, all: number
  *   (fractions 0..1 over evaluated samples only); meetsTarget: boolean }` (all >= `TARGET_PASS_RATE`, 0.9).
  * - `evalReport(results, { date: Date, gateway: string })` -> Markdown string.
- * - `escapeCell(text)` -> text safe in a Markdown table cell (`|` -> `\|`, `<` -> `&lt;`, `>` -> `&gt;`, newlines ->
- *   spaces).
+ * - `escapeCell(text)` -> text safe in a Markdown table cell (`\` -> `\\` first, then `|` -> `\|`, `[` -> `\[`,
+ *   `]` -> `\]`, `<` -> `&lt;`, `>` -> `&gt;`, newlines -> spaces).
  * - `assertGateway(id)` throws `no_ai_gateway` for an empty id.
  * - `readSamplePage(ai, url)` -> `Promise<{ title, text }>`: `fetchPage`, `ai.toMarkdown()`, `pageText()`.
  */
@@ -289,12 +289,9 @@ describe('T2 evaluateSamples(): every sample through the summary step, main mode
 			{ readPage, summarise },
 		);
 
-		expect(results[0]).toEqual({
-			url: 'https://gone.example/',
-			title: 'Gone page',
-			status: 'unreadable',
-			reason: expect.stringContaining('HTTP 404'),
-		});
+		expect(results[0]).toMatchObject({ url: 'https://gone.example/', title: 'Gone page', status: 'unreadable' });
+		expect(Object.keys(results[0]).sort()).toEqual(['reason', 'status', 'title', 'url']);
+		expect((results[0] as { reason: string }).reason).toContain('HTTP 404');
 		expect(summarise).toHaveBeenCalledTimes(1);
 		expect(summarise.mock.calls[0][1]).toBe('eval-2');
 		expect(results[1]).toMatchObject({ url: 'https://one.example/', status: 'evaluated' });
@@ -569,6 +566,10 @@ describe('T5 evalReport(): the Markdown of docs/eval-report.md', () => {
 describe('T5 escapeCell()', () => {
 	it('puts a backslash before a pipe, turns < and > into entities and newlines into spaces', () => {
 		expect(escapeCell('a | b <img src=x onerror=alert(1)>\nnext')).toBe('a \\| b &lt;img src=x onerror=alert(1)&gt; next');
+	});
+
+	it('escapes a backslash first, then [ and ], so a page cannot inject a link or image or cancel the pipe escape', () => {
+		expect(escapeCell('a\\|b ![x](http://e) [y]')).toBe('a\\\\\\|b !\\[x\\](http://e) \\[y\\]');
 	});
 
 	it('leaves plain text unchanged', () => {

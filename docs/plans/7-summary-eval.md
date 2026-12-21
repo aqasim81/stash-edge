@@ -96,8 +96,9 @@ the eval up (its file is `eval/summary.eval.ts`, not `*.test.ts`, and the defaul
 - Table of rates: not empty, at most three sentences, shares a title keyword, all checks; the line
   `Target: 90% of summaries pass all checks` and `Result: meets the target` or `Result: below the target`.
 - Per sample: URL, title, model that answered, sentence count, matched keyword (or `none`), pass/fail, and the
-  summary text. Page-derived text is escaped for a Markdown table by `escapeCell` (a backslash before each pipe
-  character, `<` as `&lt;`, `>` as `&gt;`, newlines as spaces), so a page cannot inject markup into the committed doc.
+  summary text. Page-derived text is escaped for a Markdown table by `escapeCell` (a backslash before each backslash,
+  pipe character, `[` and `]`, `<` as `&lt;`, `>` as `&gt;`, newlines as spaces), so a page cannot inject markup, a
+  link or an image into the committed doc (`[` and `]` added in the ship review).
 - Unreadable pages with their reason.
 - A note that AI Gateway caches identical requests for a day, so a re-run within a day may show cached answers, and
   how to run it (`npx wrangler login`, `npm run eval`).
@@ -199,17 +200,17 @@ are fakes. The runner `eval/summary.eval.ts` only wires real services; Ahmad's r
 
 ## Slices
 
-- [ ] 1. `src/eval.ts` checks and parsing: `parseSampleUrls`, `titleKeywords`, `sentenceCount`, `checkSummary`,
+- [x] 1. `src/eval.ts` checks and parsing: `parseSampleUrls`, `titleKeywords`, `sentenceCount`, `checkSummary`,
       `escapeCell`, `assertGateway`; T1, T4 and the `escapeCell` and `assertGateway` cases green.
-- [ ] 2. `src/eval.ts` orchestration and report: `readSamplePage`, `evaluateSamples`, `passRates`, `evalReport`,
+- [x] 2. `src/eval.ts` orchestration and report: `readSamplePage`, `evaluateSamples`, `passRates`, `evalReport`,
       `TARGET_PASS_RATE`; `test/eval.test.ts` green.
-- [ ] 3. Runner: `eval/vitest.config.mts`, `eval/workflows-stub.ts`, `eval/wrangler.jsonc`, `eval/summary.eval.ts`
+- [x] 3. Runner: `eval/vitest.config.mts`, `eval/workflows-stub.ts`, `eval/wrangler.jsonc`, `eval/summary.eval.ts`
       (with Prettier formatting), `eval/tsconfig.json`; `package.json` scripts `eval` and `check`;
       `test/eval-config.test.ts` green except the report-file case; `npm run check` green (Prettier, ESLint and tsc
       cover `eval/`). Claude does not run `npm run eval`.
-- [ ] 4. README link and "Summary quality" line, PROGRESS.md (milestone 16 status, section "16. Summary evaluation",
+- [x] 4. README link and "Summary quality" line, PROGRESS.md (milestone 16 status, section "16. Summary evaluation",
       decisions log, Commands for Ahmad); T7 green.
-- [ ] 5. Placeholder `docs/eval-report.md`, written by hand (Claude never runs `npm run eval`: it opens a remote proxy
+- [x] 5. Placeholder `docs/eval-report.md`, written by hand (Claude never runs `npm run eval`: it opens a remote proxy
       session and spends account neurons): heading, "Not run yet", the target line (exactly as below), the three
       checks, and how to run it (`npx wrangler login`, `npm run eval`). Prettier-clean. T6 all green; `npm run check`
       and `npm test -- --run` green. Target line:
@@ -272,6 +273,18 @@ the pull request. A decision marked OPEN stopped the run.
    matching on "docs" would make the check meaningless. Alternative: every word of 3+ characters.
 8. **The report is Prettier-formatted by the runner** (from the plan review). Why: it is committed and checked by
    `prettier --check .`. Alternative: `.prettierignore`.
+9. **Build: T6 reads the new files with plain `?raw` imports, not an eager `import.meta.glob`** (build session 1).
+   Why: Vitest's fs module cache (on by default) kept the glob's empty result from the failing run after the files
+   were written, so the tests kept failing until `npx vitest --clearCache`. `test/glob.d.ts` was removed with it.
+   Alternative: keep the glob and clear the cache by hand.
+10. **Build: one T2 assertion rewritten** from `toEqual({ reason: expect.stringContaining(...) })` to `toMatchObject`
+    plus a key list and `toContain` (same meaning). Why: ESLint `no-unsafe-assignment` on the `any` matcher inside an
+    object literal. Alternative: an eslint-disable comment.
+11. **Build: the eval runner uses project-relative path strings** (`docs/CHECKLIST.md`, `docs/eval-report.md`; the
+    Vitest root is the project folder) instead of `new URL(..., import.meta.url)`. Why: the Workers and Node `URL`
+    types clash under `eval/tsconfig.json`. Alternative: casts.
+12. **Build: the report's `Result:` line and rates use `passRates`; `meetsTarget` is false with zero evaluated samples,
+    and compares with a 1e-9 tolerance** so 27 of 30 is not lost to floating point. Alternative: integer arithmetic.
 
 ## Review notes
 
