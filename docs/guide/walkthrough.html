@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Stash walkthrough: one link from Save to done</title>
+		<link rel="stylesheet" href="guide.css" />
+	</head>
+	<body>
+		<nav class="toc" aria-label="Sections">
+			<a class="home" href="index.html">Stash guide</a>
+			<p class="toc-title">Guide</p>
+			<ol class="pages">
+				<li><a href="index.html">Home</a></li>
+				<li><a href="services.html">1. Services</a></li>
+				<li><a href="walkthrough.html" aria-current="page">2. Walkthrough</a></li>
+				<li><a href="ai-workflow.html">3. Built with AI</a></li>
+			</ol>
+			<p class="toc-title">Walkthrough</p>
+			<ol>
+				<li><a href="#overview">Overview</a></li>
+				<li><a href="#s1">Worker, Rate Limiting, Turnstile</a></li>
+				<li><a href="#s2">D1</a></li>
+				<li><a href="#s3">Queues</a></li>
+				<li><a href="#s4">Workflows</a></li>
+				<li><a href="#s5">Browser Run and R2</a></li>
+				<li><a href="#s6">Workers AI and AI Gateway</a></li>
+				<li><a href="#s7">Vectorize and KV</a></li>
+				<li><a href="#s8">Durable Objects</a></li>
+				<li><a href="#s9">Analytics Engine</a></li>
+				<li><a href="#beyond">Beyond the main path</a></li>
+			</ol>
+		</nav>
+
+		<main>
+			<header id="overview">
+				<p class="eyebrow">Stash on Cloudflare's Developer Platform</p>
+				<h1>One link from Save to <code>done</code></h1>
+				<p class="lead">
+					This page follows one link through Stash, one Cloudflare service at a time. Each section says what the service does here, why it
+					was chosen, the limit that matters, where the code is, and how to try it. Each section ends with three questions to check
+					yourself; open a question to see its answer.
+				</p>
+				<p>
+					Code links point to <code>main</code> on GitHub. Commands run against the local dev server (<code>npm run dev</code>, port 8787)
+					unless they say otherwise.
+				</p>
+				<figure class="diagram">
+					<pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant W as Worker
+    participant D as D1
+    participant Q as Queue
+    participant F as Workflow ProcessLink
+    participant R as Browser Run + R2
+    participant A as Workers AI (AI Gateway)
+    participant V as Vectorize
+    participant O as StashAgent (Durable Object)
+    B->>W: POST /api/links (url, Turnstile token)
+    W->>W: rate limit, Turnstile, URL check
+    W->>D: INSERT ... ON CONFLICT(url) DO NOTHING
+    W->>Q: send { linkId, url }
+    W-->>B: 201 { link }
+    Q->>F: createBatch (instance id = linkId)
+    F->>D: mark processing
+    F->>O: notify processing (RPC)
+    O-->>B: WebSocket: processing
+    F->>R: read page (Markdown), screenshot to R2
+    F->>A: summarise (main model, then fallback)
+    F->>A: embed title + summary
+    F->>V: upsert vector
+    F->>D: mark done
+    F->>O: notify done
+    O-->>B: WebSocket: done</pre>
+					<figcaption>The whole path. Steps 1–5 are the request; everything after step 5 runs in the background.</figcaption>
+				</figure>
+				<p class="rule">
+					<strong>The rule behind the design:</strong> the request path answers in well under a second, and everything slow happens in a
+					Workflow, where each step calls one outside service, can safely run twice and is retried on its own.
+				</p>
+			</header>
+
+			<section id="s1">
+				<h2><span class="num">1</span> Worker, Rate Limiting and Turnstile: accept the save</h2>
+				<h3>What happens</h3>
+				<p>
+					<code>fetch()</code> in <a href="https://github.com/aqasim81/stash-edge/blob/main/src/index.ts">src/index.ts</a> routes
+					<code>POST /api/links</code> to <code>addLink</code>, which runs three checks, cheapest first:
+				</p>
+				<ol>
+					<li>
+						<strong>Rate limit</strong> (<code>SAVE_LIMITER</code>, 20 saves a minute per IP, set in <code>wrangler.jsonc</code>). A refused
+						request gets <code>429 too_many_requests</code> before any other work.
+					</li>
+					<li>
+						<strong>Turnstile</strong>
+						(<a href="https://github.com/aqasim81/stash-edge/blob/main/src/turnstile.ts">src/turnstile.ts</a>): the widget's token is
+						checked with Cloudflare's <code>siteverify</code> endpoint. A missing token, a network error, a reply that is not JSON, or no
+						reply within 5 s all count as a failed check (<code>403 bot_check_failed</code>), never as a 500.
+					</li>
+					<li>
+						<strong>URL check</strong>
+						(<a href="https://github.com/aqasim81/stash-edge/blob/main/src/url.ts">src/url.ts</a>): only <code>http</code> and
+						<code>https</code>, the fragment removed; anything else is <code>400 bad_url</code>.
+					</li>
+				</ol>
+				<h3>Why</h3>
+				<p>
+					The Rate Limiting binding runs inside the Worker with no extra request, and Turnstile stops bots without a puzzle. The order
+					matters: the limiter goes first, so a flood never reaches the outside <code>siteverify</code>
+					call.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					The Rate Limiting binding counts per Cloudflare location and only approximately, so “20 a minute” is a guide, not an exact
+					cut-off. The k6 save test (<a href="https://github.com/aqasim81/stash-edge/blob/main/load/save.js">load/save.js</a>) checks for
+					“about 20”.
+				</p>
+				<h3>Try it</h3>
+				<pre><code>curl -s -X POST localhost:8787/api/links -H 'content-type: application/json' \
+  -d '{"url":"https://developers.cloudflare.com/workflows/","token":"test"}'</code></pre>
+				<p>
+					Local setup uses Turnstile's always-pass test secret (see the README), so any non-empty token passes. Run it 21 times within a
+					minute to see the <code>429</code>.
+				</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why does the rate limit run before Turnstile?</summary>
+						<p>
+							It is a local binding call with no network request, while <code>siteverify</code> is an outside call. Refusing a flood early
+							is cheaper and protects the outside call.
+						</p>
+					</details>
+					<details>
+						<summary>What does the user see if <code>siteverify</code> is down?</summary>
+						<p>
+							<code>403 bot_check_failed</code>, logged as <code>siteverify_error</code>: a failed or timed-out check is treated as “not
+							verified”, not as a server error.
+						</p>
+					</details>
+					<details>
+						<summary>Why normalise the URL before saving?</summary>
+						<p>
+							So the same page saved with and without a <code>#fragment</code> is one row, which the unique <code>url</code> column relies
+							on.
+						</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s2">
+				<h2><span class="num">2</span> D1: the source of truth</h2>
+				<h3>What happens</h3>
+				<p>
+					<code>saveLink</code> in <a href="https://github.com/aqasim81/stash-edge/blob/main/src/links.ts">src/links.ts</a> inserts the row
+					with status <code>queued</code>:
+				</p>
+				<pre><code>INSERT INTO links (id, url, status, created_at) VALUES (?, ?, 'queued', ?)
+ON CONFLICT(url) DO NOTHING</code></pre>
+				<p>
+					<code>meta.changes</code> says whether the row is new (<code>201</code>) or already existed (<code>200</code>). An existing
+					<code>failed</code> link, or one stuck in <code>queued</code> for over 10 minutes, is queued again under a new id. The schema is
+					in <a href="https://github.com/aqasim81/stash-edge/tree/main/migrations">migrations/</a>.
+				</p>
+				<h3>Why</h3>
+				<p>
+					Links are relational (status, title, summary, error, time) and need SQL. D1 is SQLite with bound parameters. KV is only a cache
+					(section 7), never the source of truth.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					D1 has one primary database, and every write goes there. That is fine for one owner; with many users the first step would be read
+					replication with the Sessions API (see
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/docs/ARCHITECTURE_NOTES.md">ARCHITECTURE_NOTES</a>).
+				</p>
+				<h3>Try it</h3>
+				<pre><code>npx wrangler d1 execute my-stash --local \
+  --command "SELECT id, status, title FROM links ORDER BY created_at DESC LIMIT 5"</code></pre>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>How does Stash avoid two rows for the same URL without reading first?</summary>
+						<p>
+							A unique <code>url</code> column and <code>ON CONFLICT(url) DO NOTHING</code>: the insert itself tells you whether the row was
+							new.
+						</p>
+					</details>
+					<details>
+						<summary>Why does a re-saved <code>failed</code> link get a new id?</summary>
+						<p>The id is also the Workflow instance id, and an instance id stays taken after the instance ends.</p>
+					</details>
+					<details>
+						<summary>Why is every SQL value bound (<code>?</code>) and never concatenated?</summary>
+						<p>To rule out SQL injection. It is a project rule.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s3">
+				<h2><span class="num">3</span> Queues: hand the work to the background</h2>
+				<h3>What happens</h3>
+				<p>
+					<code>queueLink</code> sends <code>{ linkId, url }</code> to the <code>stash-links</code> queue, and the request returns. The same
+					Worker's <code>queue()</code> handler in
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/index.ts">src/index.ts</a> receives the batches. If the send fails,
+					the row is marked <code>failed</code> with the reason instead of staying <code>queued</code> forever.
+				</p>
+				<p>
+					After 3 failed deliveries (<code>max_retries: 3</code>) a message moves to the dead letter queue <code>stash-links-dlq</code>. On
+					its last delivery the row is marked <code>failed</code> first, so nothing is left hanging.
+				</p>
+				<h3>Why</h3>
+				<p>
+					The queue absorbs spikes and separates the fast save from slow processing. It retries delivery with a growing delay: 30 s × 2<sup
+						>attempts − 1</sup
+					>, at most 300 s.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					Queues deliver <strong>at least once</strong>: the same message can arrive twice. Section 4 shows why that is harmless. On the
+					Free plan the dead letter queue keeps messages for 24 hours only.
+				</p>
+				<h3>Try it</h3>
+				<p>Save a link and watch the dev server log: <code>link_saved</code>, then the consumer starting a Workflow.</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>What protects against a message delivered twice?</summary>
+						<p>
+							The Workflow instance id is the link id, so a second <code>createBatch</code> for the same id fails with “already exists”
+							(10405), and the message is acked.
+						</p>
+					</details>
+					<details>
+						<summary>Why mark the row <code>failed</code> before the message goes to the dead letter queue?</summary>
+						<p>Otherwise the page shows <code>queued</code> forever for a link nobody will process.</p>
+					</details>
+					<details>
+						<summary>Why a queue in front of the Workflow, instead of starting it from the request?</summary>
+						<p>The save stays fast whatever happens to Workflows, and the queue's retries absorb spikes and short outages.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s4">
+				<h2><span class="num">4</span> Workflows: durable, step-by-step processing</h2>
+				<h3>What happens</h3>
+				<p>
+					The consumer starts one <code>ProcessLink</code> instance per message with a single <code>createBatch</code> call (<code
+						>id = linkId</code
+					>). <a href="https://github.com/aqasim81/stash-edge/blob/main/src/process-link.ts">src/process-link.ts</a> then runs named steps:
+				</p>
+				<ol class="steps">
+					<li>mark processing</li>
+					<li>notify processing</li>
+					<li>check address</li>
+					<li>read page</li>
+					<li>check final address</li>
+					<li>pace browser run <em>(sleep)</em></li>
+					<li>screenshot</li>
+					<li>summarise</li>
+					<li>embed</li>
+					<li>index</li>
+					<li>mark done</li>
+					<li>notify done</li>
+					<li>record metrics</li>
+				</ol>
+				<p>
+					Any error runs <code>mark failed</code>, removes the link's R2 objects and, if it was indexed, its vector, and records a
+					<code>failed</code> metric.
+				</p>
+				<h3>Why</h3>
+				<p>
+					Each <code>step.do()</code> saves its result. If the Worker restarts, finished steps are not run again, and a failing step is
+					retried on its own with its own policy (for example, the AI steps wait 30 s, then 60 s, to get past a rate-limit window). This
+					follows Cloudflare's Rules of Workflows: one outside service per step, every step safe to repeat, small results (an R2 key, never
+					the screenshot itself).
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					A step result must stay small (under 1 MiB), which is why large data goes to R2 and only its key is returned. The Free plan allows
+					one Browser Run quick action per 10 s, so links in one batch start 30 s apart (<code>slot</code>) and each link sleeps 10 s
+					between its two Browser Run calls.
+				</p>
+				<h3>Try it</h3>
+				<p>
+					Save a link and watch the step names appear in the dev server log as it moves to <code>done</code>. The dev server's Local
+					Explorer lists the Workflows it runs:
+				</p>
+				<pre><code>curl -s localhost:8787/cdn-cgi/local/explorer/api/workflows</code></pre>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why is a failed summary not a failed link, but a failed embedding is?</summary>
+						<p>A link without a summary is still useful. <code>done</code> promises the link is searchable, and that needs the vector.</p>
+					</details>
+					<details>
+						<summary>Why does the screenshot step return a key, not the image?</summary>
+						<p>Step results are stored and size-limited; R2 holds the bytes.</p>
+					</details>
+					<details>
+						<summary>What would go wrong if one step called two services?</summary>
+						<p>A retry would repeat both calls, including the one that already succeeded, so the step would no longer be safe to repeat.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s5">
+				<h2><span class="num">5</span> Browser Run and R2: read the page and take a screenshot</h2>
+				<h3>What happens</h3>
+				<p>
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/browser-run.ts">src/browser-run.ts</a> uses Browser Run's quick
+					actions: <code>/markdown</code> to read the page as Markdown and <code>/screenshot</code> to capture it. The screenshot goes into
+					the private R2 bucket <code>stash-screenshots</code>; only its key goes into the step result and the D1 row. If Browser Run itself
+					fails, a fallback (<a href="https://github.com/aqasim81/stash-edge/blob/main/src/page-fallback.ts">src/page-fallback.ts</a>)
+					fetches the HTML and converts it with Workers AI's Markdown conversion.
+				</p>
+				<p>
+					Before any fetch, <em>check address</em> refuses private, loopback and link-local addresses, and does so again after a redirect:
+					SSRF protection in <a href="https://github.com/aqasim81/stash-edge/blob/main/src/resolve-host.ts">src/resolve-host.ts</a> and
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/fetch-page.ts">src/fetch-page.ts</a>.
+				</p>
+				<p>
+					<code>GET /api/screenshots/:id</code> serves an image only for a valid UUID whose row is <code>done</code> and points to that key.
+				</p>
+				<h3>Why</h3>
+				<p>Quick actions need no browser-session code. R2 has no egress fees and keeps large objects out of D1 and out of step results.</p>
+				<h3>The limit that matters</h3>
+				<p>
+					One quick action per 10 s on the Free plan (section 4 explains the pacing). Some sites block automated browsers. A 4xx from the
+					site is not retried, because it will not fix itself.
+				</p>
+				<h3>Try it</h3>
+				<p>After a link is <code>done</code>, open <code>http://localhost:8787/api/screenshots/&lt;linkId&gt;</code>.</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why check the address again after the page is read?</summary>
+						<p>A public URL can redirect to an internal one, so the final host is checked before the screenshot fetches it.</p>
+					</details>
+					<details>
+						<summary>Why is the bucket private, with a Worker route in front?</summary>
+						<p>So only screenshots of <code>done</code> links are served, and no raw path ever reaches R2.</p>
+					</details>
+					<details>
+						<summary>What happens to a failed link's screenshot?</summary>
+						<p>The <em>remove objects</em> step deletes it from R2.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s6">
+				<h2><span class="num">6</span> Workers AI and AI Gateway: summarise and embed</h2>
+				<h3>What happens</h3>
+				<p>
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/summary.ts">src/summary.ts</a> asks the main model
+					(<code>@cf/google/gemma-4-26b-a4b-it</code>) for a three-sentence summary through AI Gateway. If that fails or comes back empty, a
+					fallback model from another provider (<code>@cf/ibm-granite/granite-4.0-h-micro</code>) is tried. The answer is cleaned: reasoning
+					and Markdown removed, at most three sentences and 600 characters.
+				</p>
+				<p>
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/search-index.ts">src/search-index.ts</a> embeds the title and
+					summary with <code>@cf/baai/bge-base-en-v1.5</code> (768 dimensions). If Guardrails block that text, the title alone is embedded,
+					so the link can still be found.
+				</p>
+				<h3>Why</h3>
+				<p>
+					The gateway adds logs, caching, a rate limit and Guardrails without code changes. The same page always produces the same request,
+					so a page processed again can be answered from the gateway's cache.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					The Free plan's daily Workers AI allocation (neurons). Permanent errors, such as a used-up daily allocation, are thrown as
+					<code>NonRetryableError</code>, so the Workflow does not waste its retries on them. Summary quality is measured with
+					<code>npm run eval</code> (see the
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/docs/eval-report.md">evaluation report</a>).
+				</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why a fallback model from a different provider?</summary>
+						<p>An outage or a bad answer from one model family is unlikely to hit the other at the same moment.</p>
+					</details>
+					<details>
+						<summary>Why must links and queries use the same embedding model and pooling?</summary>
+						<p>
+							Vectors from different models or pooling are not comparable, and the index's dimensions cannot change after it is created.
+						</p>
+					</details>
+					<details>
+						<summary>Why throw <code>NonRetryableError</code> for some AI errors?</summary>
+						<p>
+							Retrying a used-up daily allocation only wastes time. It fails fast, and the link is marked
+							<code>failed</code> with the reason.
+						</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s7">
+				<h2><span class="num">7</span> Vectorize and KV: search by meaning, with a cache</h2>
+				<h3>What happens</h3>
+				<p>
+					The <em>index</em> step upserts the vector under the link id. <code>GET /api/search?q=</code> in
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/search.ts">src/search.ts</a>:
+				</p>
+				<ol>
+					<li>looks in KV (<code>CACHE</code>) for the same normalised query; a hit answers at once (<code>x-stash-cache: hit</code>);</li>
+					<li>
+						on a miss, checks <code>SEARCH_LIMITER</code> (10 a minute per IP), embeds the query, asks Vectorize for the 20 nearest vectors,
+						reads their <code>done</code> rows from D1 and returns the best 5;
+					</li>
+					<li>
+						writes the answer to KV for 5 minutes inside <code>ctx.waitUntil()</code>, so the response is not slowed. An empty answer is not
+						cached.
+					</li>
+				</ol>
+				<h3>Why</h3>
+				<p>
+					Vectorize finds links by meaning, not keywords. KV is a cheap, eventually consistent cache for repeated questions. D1 stays the
+					source of truth, so a failed or deleted link never shows up from the index alone.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					KV's minimum TTL is 60 s, and the Free plan allows 1,000 KV writes a day, which is one more reason only non-empty answers are
+					cached. A new link can take a moment to appear, because Vectorize applies upserts asynchronously.
+				</p>
+				<h3>Try it</h3>
+				<pre><code>curl -s 'localhost:8787/api/search?q=durable%20execution' -D - | grep -i x-stash-cache</code></pre>
+				<p>Run it twice: <code>miss</code>, then <code>hit</code>.</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why ask Vectorize for 20 and return 5?</summary>
+						<p>Some matches are not <code>done</code> in D1, or no longer exist, and are dropped.</p>
+					</details>
+					<details>
+						<summary>Why is the cache write inside <code>ctx.waitUntil()</code>?</summary>
+						<p>The user gets the answer without waiting for KV.</p>
+					</details>
+					<details>
+						<summary>Why not cache an empty answer?</summary>
+						<p>A link indexed a minute later would stay invisible for as long as the cache entry lives.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s8">
+				<h2><span class="num">8</span> Durable Objects (Agents SDK): live updates and chat</h2>
+				<h3>What happens</h3>
+				<p>
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/src/agent.ts">src/agent.ts</a> defines <code>StashAgent</code>: one
+					Durable Object per owner, built with the Agents SDK, with SQLite storage. The page opens a WebSocket at
+					<code>GET /api/live</code> (<a href="https://github.com/aqasim81/stash-edge/blob/main/src/live.ts">src/live.ts</a>), which checks
+					the <code>Origin</code>. The Workflow's <em>notify</em> steps call the agent over RPC, and the agent sends the new status to every
+					open tab. The same socket carries the “Ask your stash” chat: retrieval over Vectorize and D1, then an answer from Workers AI, with
+					Guardrails (<a href="https://github.com/aqasim81/stash-edge/blob/main/src/chat.ts">src/chat.ts</a>).
+				</p>
+				<h3>Why</h3>
+				<p>
+					One object per owner is the unit of coordination (Cloudflare's Rules of Durable Objects: not one global object). Hibernatable
+					WebSockets mean an idle socket costs nothing.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					A hibernated object loses its memory, so nothing lasting lives in class fields; the conversation is kept in SQLite (the newest 50
+					messages). A failed live update is only logged and never fails a link.
+				</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why RPC from the Workflow instead of <code>fetch</code> to the object?</summary>
+						<p>Typed calls with no HTTP routing; it is Cloudflare's current recommendation.</p>
+					</details>
+					<details>
+						<summary>Why is <em>notify done</em> outside the <code>try</code> block?</summary>
+						<p>So a failed live update cannot turn a <code>done</code> link into a <code>failed</code> one.</p>
+					</details>
+					<details>
+						<summary>Why check <code>Origin</code> on <code>/api/live</code>?</summary>
+						<p>So another site's page cannot open the owner's socket from the owner's browser.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="s9">
+				<h2><span class="num">9</span> Analytics Engine: one data point per processed link</h2>
+				<h3>What happens</h3>
+				<p>
+					The last step, <em>record metrics</em>, writes one data point with the status, a failure reason code and the time of each step (<a
+						href="https://github.com/aqasim81/stash-edge/blob/main/src/metrics.ts"
+						>src/metrics.ts</a
+					>).
+					<code>GET /api/stats</code>
+					(<a href="https://github.com/aqasim81/stash-edge/blob/main/src/stats.ts">src/stats.ts</a>) runs one SQL API query over the last 24
+					hours: counts per status and median times.
+				</p>
+				<h3>Why</h3>
+				<p>
+					Writes are fire-and-forget and cheap, and SQL over the dataset answers “how long does a link take, and where does it fail” without
+					a database of its own.
+				</p>
+				<h3>The limit that matters</h3>
+				<p>
+					The SQL API needs an API token (a Worker secret) and runs only remotely, so the tests use a fake;
+					<code>/api/stats</code> answers <code>503 stats_not_configured</code> until the secrets are set.
+				</p>
+				<div class="quiz">
+					<p class="quiz-title">Check yourself</p>
+					<details>
+						<summary>Why is the metrics write its own step?</summary>
+						<p>A failure there is logged and never changes the link.</p>
+					</details>
+					<details>
+						<summary>How do step times survive a Workflow restart?</summary>
+						<p>Each step returns its own <code>ms</code> in its saved result, so a replay gives the same numbers.</p>
+					</details>
+					<details>
+						<summary>Why a per-IP limit on <code>/api/stats</code>?</summary>
+						<p>Every call spends read queries from the account's daily quota.</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="beyond">
+				<h2>Beyond the main path</h2>
+				<ul>
+					<li>
+						<strong>Remote MCP server</strong> at <code>/mcp</code> (<a href="https://github.com/aqasim81/stash-edge/blob/main/src/mcp.ts"
+							>src/mcp.ts</a
+						>, <a href="https://github.com/aqasim81/stash-edge/blob/main/src/oauth.ts">src/oauth.ts</a>): <code>search_links</code>,
+						<code>get_link</code> and <code>save_link</code> for an MCP client such as Claude, behind OAuth. See “Connect an MCP client” in
+						the <a href="https://github.com/aqasim81/stash-edge#connect-an-mcp-client">README</a>.
+					</li>
+					<li>
+						<strong>Delivery:</strong> GitHub Actions runs the checks and tests on every pull request; previews and staging are described in
+						the README.
+					</li>
+					<li>
+						<strong>Load tests:</strong> k6 scripts in <a href="https://github.com/aqasim81/stash-edge/tree/main/load">load/</a>, results in
+						the <a href="https://github.com/aqasim81/stash-edge/blob/main/docs/load-report.md">load report</a>.
+					</li>
+				</ul>
+			</section>
+		</main>
+
+		<script type="module">
+			import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+			const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+			mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'neutral', sequence: { mirrorActors: false } });
+		</script>
+	</body>
+</html>

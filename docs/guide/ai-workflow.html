@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>How Stash was built with AI</title>
+		<link rel="stylesheet" href="guide.css" />
+	</head>
+	<body>
+		<nav class="toc" aria-label="Sections">
+			<a class="home" href="index.html">Stash guide</a>
+			<p class="toc-title">Guide</p>
+			<ol class="pages">
+				<li><a href="index.html">Home</a></li>
+				<li><a href="services.html">1. Services</a></li>
+				<li><a href="walkthrough.html">2. Walkthrough</a></li>
+				<li><a href="ai-workflow.html" aria-current="page">3. Built with AI</a></li>
+			</ol>
+			<p class="toc-title">Built with AI</p>
+			<ol>
+				<li><a href="#overview">Overview</a></li>
+				<li><a href="#numbers">The numbers</a></li>
+				<li><a href="#flow">Plan, build, ship</a></li>
+				<li><a href="#queue">The unattended queue</a></li>
+				<li><a href="#gates">The gates</a></li>
+				<li><a href="#followups">Follow-up issues</a></li>
+				<li><a href="#stops">When the queue stopped</a></li>
+				<li><a href="#mistakes">Where the AI got it wrong</a></li>
+				<li><a href="#lessons">What I'd keep</a></li>
+			</ol>
+		</nav>
+
+		<main>
+			<header id="overview">
+				<p class="eyebrow">Stash on Cloudflare's Developer Platform</p>
+				<h1>How it was built with AI</h1>
+				<p class="lead">
+					Stash was written with Claude Code. I wrote the product spec and the rules; Claude planned, tested, built and reviewed each GitHub
+					issue, at first one stage at a time with me approving, then unattended, one issue after another, with tests, reviewers and CI as
+					the gates. This page explains how that worked and, more usefully, where it went wrong and how it was caught.
+				</p>
+				<p>
+					Every claim here comes from files in the repository:
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/CLAUDE.md">CLAUDE.md</a> (the rules),
+					<a href="https://github.com/aqasim81/stash-edge/tree/main/scripts/auto">scripts/auto/</a> (the runner),
+					<a href="https://github.com/aqasim81/stash-edge/tree/main/docs/plans">docs/plans/</a> (one plan per issue) and
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/AI_NOTES.md">AI_NOTES.md</a> (every mistake worth writing down).
+				</p>
+			</header>
+
+			<section id="numbers">
+				<h2>The numbers</h2>
+				<div class="cards stats">
+					<div class="card">
+						<strong>21</strong
+						><span>issues taken from plan to merged pull request by the queue, 10 of them follow-up issues it filed itself</span>
+					</div>
+					<div class="card"><strong>85</strong><span>headless Claude sessions, one per stage, plus fix and nudge sessions</span></div>
+					<div class="card">
+						<strong>1,368</strong><span>tests in 40 files, written by a separate test-writer from each issue's acceptance criteria</span>
+					</div>
+					<div class="card"><strong>3</strong><span>times the queue stopped itself and waited for me</span></div>
+					<div class="card">
+						<strong>53</strong><span>entries in AI_NOTES.md: what the AI got wrong, how it was caught, the rule it led to</span>
+					</div>
+					<div class="card"><strong>~19 h</strong><span>from the queue's first start to its last merge, stops included</span></div>
+				</div>
+			</section>
+
+			<section id="flow">
+				<h2>Plan, build, ship: one stage per session</h2>
+				<p>
+					Every issue goes through the same three stages. Each stage starts in a fresh session and ends by writing its result to files, so
+					no session depends on the memory of the one before. The plan file is the hand-over.
+				</p>
+				<figure class="diagram">
+					<pre class="mermaid">
+flowchart LR
+    I[GitHub issue] --> P
+    subgraph P[1. Plan]
+      P1[docs-researcher: current Cloudflare docs] --> P2[plan file] --> P3[plan-reviewer]
+    end
+    P --> B
+    subgraph B[2. Build]
+      B1[test-writer: tests from the acceptance criteria] --> B2[commit tests while red] --> B3[implement slice by slice until green]
+    end
+    B --> S
+    subgraph S[3. Ship]
+      S1[simplify] --> S2[reviewer] --> S3[commit, push, pull request]
+    end
+    S --> R[Review stage: code review of the branch, follow-ups]</pre>
+					<figcaption>Each box is a subagent or a step the project's commands spell out.</figcaption>
+				</figure>
+				<ul>
+					<li>
+						<strong>Docs first.</strong> Before any Cloudflare product is used, the <code>docs-researcher</code> subagent reads the current
+						docs through Cloudflare's docs MCP server. Nothing relies on the model's memory of APIs, binding formats or limits.
+					</li>
+					<li>
+						<strong>Tests first.</strong> A separate <code>test-writer</code> subagent writes the tests from the issue's acceptance
+						criteria, and they are committed while they still fail. Only then is code written.
+					</li>
+					<li>
+						<strong>Code is committed only in the ship stage</strong>, after a simplify pass and a code review. A hook in
+						<code>.claude/hooks/commit-gate.mjs</code> enforces it.
+					</li>
+					<li>
+						<strong>Hooks as guard rails.</strong> Hooks block deploys, secrets, remote changes, pushing to <code>main</code>, force-pushes
+						and merges, and run the checks and tests whenever Claude stops after changing code.
+					</li>
+				</ul>
+			</section>
+
+			<section id="queue">
+				<h2>The unattended queue</h2>
+				<p>
+					Once the stages worked by hand, two scripts took over:
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/scripts/auto/run_issue.sh">run_issue.sh</a> runs one issue through all
+					stages, and <a href="https://github.com/aqasim81/stash-edge/blob/main/scripts/auto/run_all.sh">run_all.sh</a> runs every open
+					issue in dependency order.
+				</p>
+				<ol>
+					<li>The queue picks the next issue whose dependencies are closed, in the order of the milestone chain.</li>
+					<li>
+						<code>run_issue.sh</code> starts a fresh headless Claude session per stage. Where a command would ask me, the session takes the
+						recommended option and records it under “Auto-decisions” in the plan, for me to review in the pull request.
+					</li>
+					<li>
+						After each session the runner checks the result itself: tests and checks green, only allowed paths committed, no code committed
+						before the ship stage, nothing pushed where it should not be.
+					</li>
+					<li>It waits for GitHub's CI check on the pull request; if it is red, a fix session gets the failing log.</li>
+					<li>
+						The queue turns on GitHub auto-merge. GitHub merges only when the required <code>check</code> passes; the queue then files the
+						follow-up issue and moves on.
+					</li>
+				</ol>
+				<p>
+					A session that meets a decision it should not take alone, such as one that changes the spec or the issue's scope, ends with
+					<code>BLOCKED: &lt;reason&gt;</code>, and the queue stops.
+				</p>
+			</section>
+
+			<section id="gates">
+				<h2>The gates: why it is safe to leave running</h2>
+				<p>An unattended session has a real shell, so nothing rests on one control. These layers each catch what the one before misses:</p>
+				<ol>
+					<li>
+						<strong>A guard on every command</strong>
+						(<a href="https://github.com/aqasim81/stash-edge/blob/main/scripts/auto/guard.mjs">guard.mjs</a>): an allow-list of programs and
+						options, run from a hash-checked, read-only copy. File work goes through Claude Code's own tools, whose paths are checked too.
+						Cloudflare changes are allowed only as single, logged API calls that create the resources the plan names; nothing is ever
+						deleted.
+					</li>
+					<li>
+						<strong>The runner's checks after each stage</strong>: green tests, allowed paths only, rule 6, and the guard and hooks
+						unchanged.
+					</li>
+					<li><strong>Reviewers</strong>: a plan reviewer, a code reviewer before every commit, and a review stage.</li>
+					<li><strong>CI on GitHub</strong> on a clean machine with no secrets.</li>
+					<li>
+						<strong>Branch protection on <code>main</code></strong
+						>: pull request required, CI required, no force-push, enforced for admins. Even a session that got past everything else cannot
+						merge a red change.
+					</li>
+				</ol>
+				<p class="rule">
+					<strong>The guard is a seat belt, not a sandbox.</strong> It took eight review rounds to get there, and the reviews still found
+					gaps; that is why the later layers exist.
+				</p>
+			</section>
+
+			<section id="followups">
+				<h2>Follow-up issues: the queue keeps its own to-do list</h2>
+				<p>
+					A run fixes what it finds in its own change. Problems in older code it did not touch go into a
+					<code>## Follow-ups</code> list in the pull request. After the merge, the queue opens one issue
+					<code>[fu&lt;n&gt;] Follow-ups from #&lt;n&gt;</code> (at most 10 items) and runs it next. A follow-up issue's own leftovers are
+					listed, not filed again, so it cannot loop.
+				</p>
+				<p>
+					Ten such issues ran. They fixed things like a Turnstile timeout, SSRF gaps after redirects, stale
+					<code>queued</code> links, OAuth rate limits and the eval report's escaping.
+				</p>
+			</section>
+
+			<section id="stops">
+				<h2>When the queue stopped</h2>
+				<p>Each stop was the system working: a check refused something, and it waited for me.</p>
+				<ul>
+					<li>
+						<strong>#2, ship stage:</strong> the test-writer left a probe file it was not allowed to delete; the session hid it through
+						<code>.gitignore</code>; the runner refused the commit outside the allowed paths. Fix: sessions may delete one file in
+						<code>src/</code>, <code>test/</code>, <code>public/</code> or <code>docs/</code>, and scratch files go in <code>/tmp</code>.
+					</li>
+					<li>
+						<strong>#7, ship stage:</strong> the plan put the evaluation in <code>eval/</code>, which was not an allowed path. Fix:
+						<code>eval/</code> allowed and treated as code, and the guard keeps Vitest on the project's own config, so a session cannot run
+						the paid evaluation.
+					</li>
+					<li>
+						<strong>#13, plan stage:</strong> the plan needed <code>load/</code> for the k6 scripts and ended with
+						<code>BLOCKED</code> before writing any code. Fix: <code>load/</code> allowed, and every remaining issue checked for other
+						folders in the same change.
+					</li>
+				</ul>
+			</section>
+
+			<section id="mistakes">
+				<h2>Where the AI got it wrong</h2>
+				<p>
+					A selection from <a href="https://github.com/aqasim81/stash-edge/blob/main/AI_NOTES.md">AI_NOTES.md</a>. Each one shows what went
+					wrong, what caught it, and the rule that came out of it.
+				</p>
+
+				<div class="quiz">
+					<details>
+						<summary>The guard was tested only against the commands it expected</summary>
+						<p>
+							<strong>What:</strong> the first guard let <code>timeout</code>, <code>env -u</code>, <code>xargs</code>,
+							<code>eval</code> and backticks through, could be told to write to <code>.git/config</code>, and failed open when it crashed.
+							<strong>Caught by:</strong> the reviewer subagent before the first commit; seven more rounds found shell, quoting,
+							case-insensitive paths and option tricks. <strong>Rule:</strong> fail closed, allow-list instead of block-list, and check the
+							shell's and the file system's own rules, not only the command text.
+						</p>
+					</details>
+					<details>
+						<summary>Anyone could have steered the queue by opening an issue</summary>
+						<p>
+							<strong>What:</strong> the queue picked issues by title in a public repository, so a stranger's “[6c] …” issue would have been
+							worked on and auto-merged. <strong>Caught by:</strong> the security-guidance plugin's review. <strong>Rule:</strong> only
+							issues by trusted authors run or count as dependencies, and a key may match one issue only.
+						</p>
+					</details>
+					<details>
+						<summary>The SSRF check listed the bad addresses instead of allowing the good ones</summary>
+						<p>
+							<strong>What:</strong> blocked IPv6 ranges were listed by name, so transition prefixes that embed an IPv4 address (6to4,
+							Teredo, NAT64) could reach a private IPv4. <strong>Caught by:</strong> the security-guidance plugin. <strong>Rule:</strong> an
+							SSRF check allows the known-good space (global unicast) and denies the rest.
+						</p>
+					</details>
+					<details>
+						<summary>“Tests first” quietly became “tests alongside”</summary>
+						<p>
+							<strong>What:</strong> the build ran the test-writer in the background while writing the code, so the “failing tests” commit
+							was already green. <strong>Caught by:</strong> the plan's own auto-decision note and the reviewer. <strong>Rule:</strong> wait
+							for the test-writer and confirm the suite is red before writing any code.
+						</p>
+					</details>
+					<details>
+						<summary>A Workflow step changed its result shape under the same name</summary>
+						<p>
+							<strong>What:</strong> an instance in flight during a deploy would replay the old cached result and crash on the new shape.
+							<strong>Caught by:</strong> the code review stage. <strong>Rule:</strong> when a step's result shape changes, accept the old
+							shape or rename the step.
+						</p>
+					</details>
+					<details>
+						<summary>A reasoning model can come back empty</summary>
+						<p>
+							<strong>What:</strong> the plan treated an empty summary as final, but the main model can spend its whole token budget on
+							reasoning; the retries also ran out inside the gateway's 60-second rate-limit window. <strong>Caught by:</strong> the code
+							review stage. <strong>Rule:</strong> send an empty answer to the fallback model too, and make retry delays outlast the window
+							they retry against.
+						</p>
+					</details>
+					<details>
+						<summary>The SDK did not do what its types suggested</summary>
+						<p>
+							<strong>What:</strong> the plan assumed the chat SDK sends the stored conversation on connect and lets a plain
+							<code>onMessage</code> override run first; it does neither. <strong>Caught by:</strong> an integration test, then reading the
+							installed SDK's source. <strong>Rule:</strong> for an SDK whose wire behaviour is not documented, read its source for when
+							each frame is sent.
+						</p>
+					</details>
+					<details>
+						<summary>SQL that only a remote service runs cannot be tested locally</summary>
+						<p>
+							<strong>What:</strong> the stats query used <code>count</code> and <code>index</code> as column names, which the Analytics
+							Engine SQL parser may reject, and the fake in the tests could never notice. <strong>Caught by:</strong> the reviewer in the
+							ship stage. <strong>Rule:</strong> such SQL avoids keywords and function names as aliases and gets a live check by hand.
+						</p>
+					</details>
+					<details>
+						<summary>The code review reviewed the wrong code</summary>
+						<p>
+							<strong>What:</strong> in the first unattended run the review skill, given no target, compared <code>main</code> with itself.
+							<strong>Caught by:</strong> the session noticed, then I read its log. <strong>Rule:</strong> the review prompt names the
+							branch and falls back to reviewing the diff by hand.
+						</p>
+					</details>
+					<details>
+						<summary>An edit to a GitHub issue wiped its text</summary>
+						<p>
+							<strong>What:</strong> rebuilding an issue body from its local copy assumed two front-matter lines where there was one, so the
+							new body was empty. <strong>Caught by:</strong> reading the issue back right after the edit. <strong>Rule:</strong> read back
+							every remote edit.
+						</p>
+					</details>
+				</div>
+			</section>
+
+			<section id="lessons">
+				<h2>What I'd keep</h2>
+				<ul>
+					<li>
+						<strong>Write the hand-over down.</strong> One plan file per issue made every session restartable and every decision reviewable.
+					</li>
+					<li>
+						<strong>Several independent checks beat one clever one.</strong> Most mistakes above were caught by a different layer than the
+						one that should have stopped them.
+					</li>
+					<li>
+						<strong>Keep a log of the AI's mistakes.</strong> Each entry ends in a rule, and the rules went back into the prompts and the
+						guard.
+					</li>
+					<li>
+						<strong>Stops are a feature.</strong> The three stops cost minutes each; a run that went on past a wrong assumption would have
+						cost far more.
+					</li>
+				</ul>
+			</section>
+		</main>
+
+		<script type="module">
+			import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+			const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+			mermaid.initialize({ startOnLoad: true, theme: dark ? 'dark' : 'neutral' });
+		</script>
+	</body>
+</html>

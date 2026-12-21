@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Cloudflare services in Stash</title>
+		<link rel="stylesheet" href="guide.css" />
+	</head>
+	<body>
+		<nav class="toc" aria-label="Sections">
+			<a class="home" href="index.html">Stash guide</a>
+			<p class="toc-title">Guide</p>
+			<ol class="pages">
+				<li><a href="index.html">Home</a></li>
+				<li><a href="services.html" aria-current="page">1. Services</a></li>
+				<li><a href="walkthrough.html">2. Walkthrough</a></li>
+				<li><a href="ai-workflow.html">3. Built with AI</a></li>
+			</ol>
+			<p class="toc-title">Services</p>
+			<ol>
+				<li><a href="#overview">Overview</a></li>
+				<li><a href="#compute">Compute and delivery</a></li>
+				<li><a href="#storage">Storage</a></li>
+				<li><a href="#background">Background work</a></li>
+				<li><a href="#ai">AI</a></li>
+				<li><a href="#security">Security</a></li>
+				<li><a href="#operations">Operations</a></li>
+			</ol>
+		</nav>
+
+		<main class="wide">
+			<header id="overview">
+				<p class="eyebrow">Stash on Cloudflare's Developer Platform</p>
+				<h1>The Cloudflare services in Stash</h1>
+				<p class="lead">
+					Every Cloudflare service the app uses, what it does here, its binding in
+					<a href="https://github.com/aqasim81/stash-edge/blob/main/wrangler.jsonc">wrangler.jsonc</a>, where the code is, the limit that
+					matters on the Free plan, and whether it is built yet. To see the order in which they work together, read the
+					<a href="walkthrough.html">walkthrough</a>.
+				</p>
+				<p class="legend">
+					<span class="badge built">Built</span> in the code and covered by tests &nbsp;
+					<span class="badge partial">Set up, not on</span> configured but waiting for a manual step &nbsp;
+					<span class="badge open">Not built</span> an open issue
+				</p>
+				<p class="rule">
+					<strong>Not deployed yet.</strong> Everything marked built runs locally and in CI; the production deploy and Cloudflare Access are
+					issue #11.
+				</p>
+			</header>
+
+			<section id="compute">
+				<h2>Compute and delivery</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Workers</strong><br /><a href="walkthrough.html#s1">step 1</a></td>
+								<td>The API, the <code>fetch</code> and <code>queue</code> handlers, the MCP server</td>
+								<td>—</td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/index.ts">src/index.ts</a></td>
+								<td>CPU time per request; slow work is moved to Workflows</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Static Assets</strong></td>
+								<td>Serves the page from <code>public/</code>; only <code>/api/*</code> and the MCP paths reach the Worker</td>
+								<td><code>assets</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/tree/main/public">public/</a></td>
+								<td>Asset requests are free and never run the Worker</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Workers Previews</strong></td>
+								<td>A preview URL per pull request, plus a staging environment</td>
+								<td><code>env.staging</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/docs/ci/ci.yml">docs/ci/ci.yml</a></td>
+								<td>Previews share staging's resources</td>
+								<td><span class="badge partial">Set up, not on</span></td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section id="storage">
+				<h2>Storage</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>D1</strong><br /><a href="walkthrough.html#s2">step 2</a></td>
+								<td>The source of truth: URL, status, title, summary, error</td>
+								<td><code>DB</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/links.ts">src/links.ts</a></td>
+								<td>One primary database for all writes</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>R2</strong><br /><a href="walkthrough.html#s5">step 5</a></td>
+								<td>Screenshots and page text, in a private bucket</td>
+								<td><code>SCREENSHOTS</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/browser-run.ts">src/browser-run.ts</a></td>
+								<td>No egress fees; only keys go into step results</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Workers KV</strong><br /><a href="walkthrough.html#s7">step 7</a></td>
+								<td>Caches search answers for 5 minutes; stores OAuth grants for the MCP server</td>
+								<td><code>CACHE</code>, <code>OAUTH_KV</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/search.ts">src/search.ts</a></td>
+								<td>1,000 writes a day on Free; minimum TTL 60 s</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Vectorize</strong><br /><a href="walkthrough.html#s7">step 7</a></td>
+								<td>Search by meaning over title and summary vectors</td>
+								<td><code>SEARCH_INDEX</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/search-index.ts">src/search-index.ts</a></td>
+								<td>768 dimensions, fixed when the index is created</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Durable Objects</strong> (Agents SDK)<br /><a href="walkthrough.html#s8">step 8</a></td>
+								<td>One agent per owner: live status over WebSockets, the chat and its history</td>
+								<td><code>STASH_AGENT</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/agent.ts">src/agent.ts</a></td>
+								<td>Memory is lost on hibernation; state lives in SQLite</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Analytics Engine</strong><br /><a href="walkthrough.html#s9">step 9</a></td>
+								<td>One data point per processed link; <code>GET /api/stats</code></td>
+								<td><code>METRICS</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/metrics.ts">src/metrics.ts</a></td>
+								<td>The SQL API needs a token and runs only remotely</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section id="background">
+				<h2>Background work</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Queues</strong><br /><a href="walkthrough.html#s3">step 3</a></td>
+								<td>Hands each new link to the background; dead letter queue after 3 failed deliveries</td>
+								<td><code>LINKS_QUEUE</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/index.ts">src/index.ts</a></td>
+								<td>At-least-once delivery; the dead letter queue keeps 24 h on Free</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Workflows</strong><br /><a href="walkthrough.html#s4">step 4</a></td>
+								<td>Processes a link in saved, retried steps</td>
+								<td><code>PROCESS_LINK</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/process-link.ts">src/process-link.ts</a></td>
+								<td>Step results under 1 MiB</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Browser Run</strong><br /><a href="walkthrough.html#s5">step 5</a></td>
+								<td>Reads the page as Markdown and takes the screenshot (quick actions)</td>
+								<td><code>BROWSER</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/browser-run.ts">src/browser-run.ts</a></td>
+								<td>1 quick action per 10 s on Free</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Cron Triggers + Email</strong></td>
+								<td>A daily digest of the links saved in the last 24 hours</td>
+								<td>—</td>
+								<td>—</td>
+								<td>Email needs a sending domain</td>
+								<td><span class="badge open">Not built</span> #14</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section id="ai">
+				<h2>AI</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Workers AI</strong><br /><a href="walkthrough.html#s6">step 6</a></td>
+								<td>Summaries (main and fallback model), embeddings, the chat answer, page conversion</td>
+								<td><code>AI</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/summary.ts">src/summary.ts</a></td>
+								<td>Daily neuron allocation on Free</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>AI Gateway</strong><br /><a href="walkthrough.html#s6">step 6</a></td>
+								<td>Logs, caching, rate limit and Guardrails in front of every model call</td>
+								<td><code>AI_GATEWAY</code> (var)</td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/summary.ts">src/summary.ts</a></td>
+								<td>Its rate-limit window sets the retry delays</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section id="security">
+				<h2>Security</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Turnstile</strong><br /><a href="walkthrough.html#s1">step 1</a></td>
+								<td>Bot check on Save</td>
+								<td><code>TURNSTILE_SECRET</code> (secret)</td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/turnstile.ts">src/turnstile.ts</a></td>
+								<td>Test keys until the production deploy</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>Rate Limiting</strong><br /><a href="walkthrough.html#s1">step 1</a></td>
+								<td>Per-IP limits on save (20/min), search (10/min), chat, sign-in, stats and re-index</td>
+								<td><code>SAVE_LIMITER</code> and 6 more</td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/index.ts">src/index.ts</a></td>
+								<td>Counts per location and only approximately</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+							<tr>
+								<td><strong>WAF</strong></td>
+								<td>Edge rules: methods, a rate limit on Save, bad bots</td>
+								<td>—</td>
+								<td>—</td>
+								<td>Needs a custom domain; does not apply to workers.dev</td>
+								<td><span class="badge open">Not built</span> #12</td>
+							</tr>
+							<tr>
+								<td><strong>Cloudflare Access</strong></td>
+								<td>Only the owner can open the app</td>
+								<td>—</td>
+								<td>—</td>
+								<td>Zero Trust free for up to 50 users</td>
+								<td><span class="badge open">Not built</span> #11</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section id="operations">
+				<h2>Operations</h2>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Service</th>
+								<th>Job in Stash</th>
+								<th>Binding</th>
+								<th>Code</th>
+								<th>Limit that matters</th>
+								<th>Status</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><strong>Workers Observability</strong></td>
+								<td>Logs, Traces (10% sampled) and Issues; one JSON line per event</td>
+								<td><code>observability</code></td>
+								<td><a href="https://github.com/aqasim81/stash-edge/blob/main/src/log.ts">src/log.ts</a></td>
+								<td>Traces are sampled, so not every request has one</td>
+								<td><span class="badge built">Built</span></td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+		</main>
+	</body>
+</html>

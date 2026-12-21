@@ -1,0 +1,430 @@
+/* Stash guide: shared styles for the HTML reading pages in docs/guide/. Light and dark follow the system setting. */
+:root {
+	--bg: #fbfaf8;
+	--surface: #ffffff;
+	--text: #1f2328;
+	--muted: #59636e;
+	--line: #e4e1dc;
+	--accent: #c2410c;
+	--accent-soft: #fff1e8;
+	--code-bg: #f3f1ee;
+	--font: ui-sans-serif, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+	--mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+	color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #15171a;
+		--surface: #1c1f23;
+		--text: #e6e6e3;
+		--muted: #a2a8b0;
+		--line: #2f343a;
+		--accent: #fb923c;
+		--accent-soft: #2a1f17;
+		--code-bg: #23272c;
+	}
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html {
+	scroll-behavior: smooth;
+	scroll-padding-top: 1.5rem;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font: 17px/1.65 var(--font);
+	display: grid;
+	grid-template-columns: 17rem minmax(0, 1fr);
+}
+
+a {
+	color: var(--accent);
+	text-underline-offset: 2px;
+}
+
+code {
+	font-family: var(--mono);
+	font-size: 0.88em;
+	background: var(--code-bg);
+	padding: 0.1em 0.35em;
+	border-radius: 4px;
+}
+
+pre {
+	background: var(--code-bg);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 0.9rem 1rem;
+	overflow-x: auto;
+	font-size: 0.85rem;
+	line-height: 1.5;
+}
+
+pre code {
+	background: none;
+	padding: 0;
+	font-size: inherit;
+}
+
+/* Sidebar */
+.toc {
+	position: sticky;
+	top: 0;
+	height: 100vh;
+	overflow-y: auto;
+	padding: 2rem 1.25rem;
+	border-right: 1px solid var(--line);
+	font-size: 0.92rem;
+}
+
+.toc .home {
+	display: block;
+	font-weight: 700;
+	color: var(--text);
+	text-decoration: none;
+	margin-bottom: 1.5rem;
+}
+
+.toc-title {
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	font-size: 0.75rem;
+	color: var(--muted);
+	margin: 0 0 0.5rem;
+}
+
+.toc ol {
+	list-style: none;
+	padding: 0;
+	margin: 0;
+}
+
+.toc li a {
+	display: block;
+	padding: 0.3rem 0.6rem;
+	border-radius: 6px;
+	color: var(--muted);
+	text-decoration: none;
+}
+
+.toc ol.pages {
+	margin-bottom: 1.5rem;
+}
+
+.toc a[aria-current='page'] {
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.toc li a:hover {
+	background: var(--accent-soft);
+	color: var(--text);
+}
+
+/* Content */
+main {
+	max-width: 50rem;
+	padding: 3rem 2.5rem 6rem;
+}
+
+.eyebrow {
+	color: var(--accent);
+	font-weight: 600;
+	font-size: 0.85rem;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	margin: 0;
+}
+
+h1 {
+	font-size: 2.3rem;
+	line-height: 1.2;
+	margin: 0.3rem 0 1rem;
+}
+
+.lead {
+	font-size: 1.12rem;
+	color: var(--muted);
+}
+
+section {
+	margin-top: 3.5rem;
+	padding-top: 2rem;
+	border-top: 1px solid var(--line);
+}
+
+h2 {
+	font-size: 1.5rem;
+	line-height: 1.3;
+	display: flex;
+	gap: 0.75rem;
+	align-items: baseline;
+}
+
+.num {
+	flex: none;
+	display: inline-grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 50%;
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-size: 1rem;
+	font-weight: 700;
+}
+
+h3 {
+	font-size: 0.8rem;
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	color: var(--muted);
+	margin: 1.6rem 0 0.3rem;
+}
+
+.rule {
+	background: var(--accent-soft);
+	border-left: 4px solid var(--accent);
+	padding: 0.9rem 1.1rem;
+	border-radius: 0 8px 8px 0;
+}
+
+.diagram {
+	margin: 1.5rem 0;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 1rem;
+	overflow-x: auto;
+}
+
+.diagram pre.mermaid {
+	background: none;
+	border: 0;
+	padding: 0;
+}
+
+figcaption {
+	color: var(--muted);
+	font-size: 0.88rem;
+	text-align: center;
+	margin-top: 0.5rem;
+}
+
+ol.steps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	padding: 0;
+	list-style: none;
+	counter-reset: step;
+}
+
+ol.steps li {
+	counter-increment: step;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	padding: 0.15rem 0.75rem;
+	font-size: 0.88rem;
+}
+
+ol.steps li::before {
+	content: counter(step) '. ';
+	color: var(--muted);
+}
+
+/* Self-check questions */
+.quiz {
+	margin-top: 1.8rem;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 0.5rem 1.1rem 0.8rem;
+}
+
+.quiz-title {
+	font-weight: 700;
+	margin: 0.6rem 0 0.4rem;
+}
+
+details {
+	border-top: 1px solid var(--line);
+	padding: 0.55rem 0;
+}
+
+details:first-of-type {
+	border-top: 0;
+}
+
+summary {
+	cursor: pointer;
+	font-weight: 500;
+}
+
+details p {
+	margin: 0.5rem 0 0.2rem 1.1rem;
+	color: var(--muted);
+}
+
+/* Landing page cards */
+.cards {
+	display: grid;
+	gap: 1rem;
+	grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+	margin-top: 2rem;
+}
+
+.card {
+	display: block;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 1.2rem 1.3rem;
+	color: var(--text);
+	text-decoration: none;
+}
+
+.card:hover {
+	border-color: var(--accent);
+}
+
+.card strong {
+	display: block;
+	font-size: 1.1rem;
+	margin-bottom: 0.3rem;
+}
+
+.card span {
+	color: var(--muted);
+	font-size: 0.95rem;
+}
+
+.stats .card strong {
+	font-size: 2rem;
+	line-height: 1.1;
+	color: var(--accent);
+}
+
+/* Services tables */
+main.wide {
+	max-width: 72rem;
+}
+
+.table-wrap {
+	overflow-x: auto;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--surface);
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.9rem;
+}
+
+th,
+td {
+	text-align: left;
+	vertical-align: top;
+	padding: 0.65rem 0.8rem;
+	border-bottom: 1px solid var(--line);
+}
+
+th {
+	font-size: 0.75rem;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--muted);
+	background: var(--code-bg);
+}
+
+tr:last-child td {
+	border-bottom: 0;
+}
+
+td:first-child {
+	min-width: 9rem;
+}
+
+.badge {
+	display: inline-block;
+	white-space: nowrap;
+	border-radius: 999px;
+	padding: 0.05rem 0.6rem;
+	font-size: 0.78rem;
+	font-weight: 600;
+}
+
+.badge.built {
+	background: #dcfce7;
+	color: #166534;
+}
+
+.badge.partial {
+	background: #fef3c7;
+	color: #92400e;
+}
+
+.badge.open {
+	background: #e5e7eb;
+	color: #374151;
+}
+
+@media (prefers-color-scheme: dark) {
+	.badge.built {
+		background: #14532d;
+		color: #bbf7d0;
+	}
+
+	.badge.partial {
+		background: #78350f;
+		color: #fde68a;
+	}
+
+	.badge.open {
+		background: #374151;
+		color: #e5e7eb;
+	}
+}
+
+.legend {
+	font-size: 0.9rem;
+	color: var(--muted);
+}
+
+@media (max-width: 860px) {
+	body {
+		display: block;
+	}
+
+	.toc {
+		position: static;
+		height: auto;
+		border-right: 0;
+		border-bottom: 1px solid var(--line);
+	}
+
+	main {
+		padding: 2rem 1.25rem 4rem;
+	}
+}
+
+@media print {
+	body {
+		display: block;
+	}
+
+	.toc {
+		display: none;
+	}
+}
