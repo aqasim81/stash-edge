@@ -1,5 +1,7 @@
 import { readBotToken, resetBotCheck } from './bot-check.js';
+import { chatRequestFrame, chatTexts } from './chat-view.js';
 import { linkView } from './link-view.js';
+import { liveUrl, readLiveMessage, reconnectDelay } from './live.js';
 import { readReply } from './reply.js';
 import { readSearch, searchView } from './search-view.js';
 
@@ -113,6 +115,96 @@ async function searchLinks(event) {
 	}
 }
 
+/** The live socket to the owner's agent; replaced on each reconnect. */
+let socket = null;
+
+/** Failed connects in a row, for `reconnectDelay`. */
+let attempt = 0;
+
+/** The timer of the debounced list reload. */
+let reloadTimer = null;
+
+/** The list item that collects the streamed reply to the question asked last, until the conversation is synced. */
+let pendingReply = null;
+
+/** Reloads the list 300 ms after the last status message, so a burst of statuses loads it once. */
+function reloadSoon() {
+	clearTimeout(reloadTimer);
+	reloadTimer = setTimeout(loadLinks, 300);
+}
+
+/** One line of the conversation (as text, never HTML); the role is its class. */
+function chatItem({ role, text }) {
+	const li = document.createElement('li');
+	li.className = role;
+	li.textContent = text;
+	return li;
+}
+
+/**
+ * Shows a chat frame: a messages frame replaces the conversation (history on connect, the sync after an answer), a
+ * response frame adds its text to the pending reply, a `chat_error` drops the empty pending reply and adds its message.
+ */
+function showChat(frame) {
+	const texts = chatTexts(frame);
+	if (frame.type === 'cf_agent_chat_messages') {
+		pendingReply = null;
+		$('conversation').replaceChildren(...texts.map(chatItem));
+		return;
+	}
+	if (frame.type === 'chat_error') {
+		pendingReply?.remove();
+		pendingReply = null;
+	}
+	for (const item of texts) {
+		if (item.role === 'assistant' && pendingReply) pendingReply.textContent += item.text;
+		else $('conversation').append(chatItem(item));
+	}
+}
+
+/** Handles one socket message: a link status reloads the list, a chat frame updates the conversation. */
+function onLiveMessage(event) {
+	const message = readLiveMessage(event.data);
+	if (message?.kind === 'status') reloadSoon();
+	else if (message?.kind === 'chat') showChat(message.frame);
+}
+
+/** Opens the live socket; when it closes, it reconnects after `reconnectDelay` (1 s doubling, at most 30 s). */
+function connectLive() {
+	const ws = new WebSocket(liveUrl(location));
+	socket = ws;
+	ws.addEventListener('open', () => {
+		attempt = 0;
+		$('live').textContent = 'live';
+	});
+	ws.addEventListener('message', onLiveMessage);
+	ws.addEventListener('close', () => {
+		$('live').textContent = 'reconnecting…';
+		setTimeout(connectLive, reconnectDelay(attempt++));
+	});
+}
+
+/**
+ * Sends the question as the SDK's chat request frame (only the new message: the agent keeps the conversation) and
+ * shows it with an empty reply line that the streamed answer fills.
+ */
+function askQuestion(event) {
+	event.preventDefault();
+	const text = $('question').value.trim();
+	if (!text) return;
+	if (socket?.readyState !== WebSocket.OPEN) {
+		$('conversation').append(chatItem({ role: 'error', text: 'Not connected. Try again in a moment.' }));
+		return;
+	}
+	const message = { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] };
+	socket.send(JSON.stringify(chatRequestFrame(crypto.randomUUID(), [message])));
+	pendingReply = chatItem({ role: 'assistant', text: '' });
+	$('conversation').append(chatItem({ role: 'user', text }), pendingReply);
+	$('question').value = '';
+}
+
 $('save').addEventListener('submit', saveLink);
 $('search').addEventListener('submit', searchLinks);
+$('chat').addEventListener('submit', askQuestion);
 loadLinks();
+connectLive();

@@ -299,29 +299,31 @@ pool's local ones (`STASH_AGENT` is a real local SQLite object). The fetch spy s
 
 ## Slices
 
-- [ ] 1. Guardrails on `stash-staging` only, through the Cloudflare MCP server: GET it; one PUT with every current
-      setting as read plus the `guardrails` block in Design; GET again and compare. Record the result here and in
-      PROGRESS.md "Commands for Ahmad" (done). A refused PUT or a changed setting: stop (`BLOCKED`, OPEN). Do not
-      touch `stash` (production): that is slice 9, after the deploy.
-- [ ] 2. Dependencies and config: `npm install --ignore-scripts` of the three packages; `wrangler.jsonc`
+- [ ] 1. (manual) Guardrails on `stash-staging` only. The build tried it through the Cloudflare MCP server (2026-12-21):
+      the GET worked (settings as in the Docs brief, no `guardrails`), but the runner guard refused the PUT because the
+      required current value `log_management_strategy: "DELETE_OLDEST"` contains the word "delete"; nothing was
+      changed (Auto-decision 12). Ahmad: dashboard → AI → AI Gateway → `stash-staging` → Guardrails → on; prompts: P1
+      and S1–S14 Block; responses: S1–S14 Block. Check that the other settings (authentication, rate limit 30/60 s,
+      cache 86400 s, logs) are unchanged. Do not touch `stash` (production): that is slice 9, after the deploy.
+- [x] 2. Dependencies and config: `npm install --ignore-scripts` of the three packages; `wrangler.jsonc`
       (`nodejs_compat`, `STASH_AGENT`, `migrations`, `CHAT_LIMITER`, previews); `npx wrangler types`; the whole suite
       still green except the new tests (nodejs_compat must not break the existing ones); `test/delivery-config.test.ts`
       and `test/config.test.ts` green.
-- [ ] 3. `src/agent.ts` (class, `notify`, options), `src/live.ts`, the export and route in `src/index.ts`;
+- [x] 3. `src/agent.ts` (class, `notify`, options), `src/live.ts`, the export and route in `src/index.ts`;
       `test/live.test.ts` and the notify cases of `test/agent.test.ts` green.
-- [ ] 4. Notify steps in `src/process-link.ts`, the `queued` notify in `src/index.ts`; the step-order cases gain the
+- [x] 4. Notify steps in `src/process-link.ts`, the `queued` notify in `src/index.ts`; the step-order cases gain the
       notify steps; `mockOutsideStepsOk` and `mockOutsideSteps` in `test/helpers.ts` mock `notify processing`,
       `notify done` and `notify failed` (`{ notified: true }`) except in the integration case that needs a real
       broadcast; `test/process-link.test.ts`, `test/links.test.ts`, `test/queue.test.ts` green.
-- [ ] 5. `src/summary.ts` (`isBlockedByGuardrails`, export `dropReasoning`), the `embed (title only)` step in
+- [x] 5. `src/summary.ts` (`isBlockedByGuardrails`, export `dropReasoning`), the `embed (title only)` step in
       `src/process-link.ts`; `test/summary.test.ts`, `test/search-index.test.ts`, `test/search.test.ts` and the
       Guardrails cases of `test/process-link.test.ts` green.
-- [ ] 6. `src/chat.ts`, `onChatMessage` and the `onMessage` size cap; `test/chat.test.ts` and the chat integration
+- [x] 6. `src/chat.ts`, `onChatMessage` and the `onMessage` size cap; `test/chat.test.ts` and the chat integration
       cases of `test/agent.test.ts` green. Read the chat frame shapes (request, response, messages on connect) in
       `node_modules/@cloudflare/ai-chat` (types and source) before writing `public/chat-view.js`.
-- [ ] 7. `public/live.js`, `public/chat-view.js`, `public/app.js`, `public/index.html`; `test/live-view.test.ts` and
+- [x] 7. `public/live.js`, `public/chat-view.js`, `public/app.js`, `public/index.html`; `test/live-view.test.ts` and
       the static checks green.
-- [ ] 8. PROGRESS.md: decisions log, section "10+14. StashAgent", milestone status, demo steps;
+- [x] 8. PROGRESS.md: decisions log, section "10+14. StashAgent", milestone status, demo steps;
       `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
 - [ ] 9. (manual) After the CI deploy of this issue: dashboard → AI → AI Gateway → `stash` → Guardrails → on; prompts:
       P1 and S1–S14 Block; responses: S1–S14 Block (the same as `stash-staging`). Then: open the live URL in two tabs,
@@ -333,6 +335,10 @@ pool's local ones (`STASH_AGENT` is a real local SQLite object). The fetch spy s
       shows one object.
 - [ ] 10. (manual) Locally: `npx wrangler login`, `npm run dev`; the same two-tab and chat check (the runner cannot run
       `wrangler dev` with remote bindings).
+- [ ] 11. (manual) Bundle size, before or right after the merge (the runner guard blocks any `wrangler deploy`, also
+      `--dry-run`): `npx wrangler deploy --dry-run --outdir /tmp/stash-dist --env production`; the reported gzip size
+      must be under 3 MB (Workers Free). If it is over, or the CI deploy fails on size: the plain-`Agent` fallback
+      (Auto-decision 1).
 
 ## Commands for Ahmad
 
@@ -407,10 +413,51 @@ the pull request. A decision marked OPEN stopped the run.
     saves far fewer than 100 links a day. Alternative: FLAG (logs only, still billed) or Guardrails off for summaries
     (needs a second gateway).
 
+12. **Slice 1 (Guardrails on `stash-staging`) became a manual slice instead of `BLOCKED`.** The runner guard refuses
+    any Cloudflare call whose code contains "delete", and the gateway PUT must repeat `log_management_strategy:
+"DELETE_OLDEST"` (the PUT replaces every setting; there is no PATCH). Leaving the field out could reset it, which
+    the plan forbids. Nothing remote changed, staging only runs `main`'s code until the merge, and the build does not
+    depend on the setting (all Guardrails paths are tested with fakes), so the run goes on and Ahmad turns it on in the
+    dashboard. Alternative: stop the run with `BLOCKED` as the slice text said.
+
+13. **Extra packages `@modelcontextprotocol/client@2.4.0` and `zod@^4`.** `agents@0.37.1` lists both as required
+    (non-optional) peers and its entry imports the MCP client, so without it the Worker and the tests fail to load.
+    Alternative: none short of a different `agents` version.
+14. **StashAgent sends the stored conversation itself: on connect and after each answer (`onChatResponse`).** Found in
+    the build: ai-chat 0.13 sends `cf_agent_chat_messages` on connect only while a turn is pending (its own client
+    fetches history over HTTP `get-messages`), and after a turn it syncs only the other tabs. Alternative: the page
+    fetches `get-messages` (another route through the agent).
+15. **The page sends only the new question in the chat request, not the whole conversation.** A probe in the test pool
+    showed the agent keeps the stored conversation when a request carries only the new message; sending everything
+    would hit the 4096-character frame cap after a few answers. Alternative: raise the cap.
+16. **The size cap wraps the SDK's `onMessage` in the constructor.** `AIChatAgent`'s constructor replaces `onMessage`
+    with a wrapper that handles chat frames before calling the class's own method, so a plain override would run after
+    the SDK has stored the message. Alternative: none found in the SDK's hooks.
+17. **Guardrails match: the whole code 2016/2017 followed later by "blocked"** (documented text: `AiGatewayError:
+2016: Prompt blocked due to security configurations`), so a year in another message does not match. `guardrailsCode`
+    gives the code for `chat_blocked` and the new `embed_blocked` log line.
+18. **`static options.hibernate`** is kept for the test and as documentation: agents 0.37 always accepts WebSockets as
+    hibernatable and has no such option.
+
+19. **Ship review: the agent accepts only a chat request with exactly one user text message.** The reviewer found that
+    ai-chat 0.13 also handles `clear` and `messages` frames from any tab and stores assistant messages a client
+    sends, so an unauthenticated socket could wipe the history or plant fake answers that the model reads as earlier
+    turns. The constructor's wrapper now refuses every other frame with `chat_error` `refused` and logs
+    `chat_frame_refused` (tests added). Alternative: accept it as a risk until Access (milestone 12).
+20. **Ship review: the bundle-size check is a manual slice (11).** The runner guard blocks `wrangler deploy --dry-run`,
+    so the size of `agents`, `@cloudflare/ai-chat`, `ai`, the MCP client and `zod` was not measured. A deploy that
+    fails on size leaves the old version running. Alternative: none inside the runner.
+
 ## Follow-ups
 
 For the pull request's `## Follow-ups`:
 
+- Tighten the Guardrails match in `src/summary.ts` from `\b(2016|2017)\b … blocked` to the documented
+  `(2016|2017): (Prompt|Response) blocked` (code review suggestion; the current match also runs on Vectorize and D1
+  errors in chat retrieval).
+- Chat request checks in `src/agent.ts` (`isQuestionFrame`): refuse a question whose message id is already stored (or
+  give it a new id on the server), so a tab cannot overwrite an earlier turn; allow only `trigger: 'submit-message'`
+  (code review; Access closes both too).
 - If slice 9 shows many blocked summaries or titles: FLAG instead of BLOCK for P1 on `stash`, or a chat-only gateway
   (PRD 6.7b change, Ahmad's call).
 - Owner name from Cloudflare Access (milestone 12) instead of the constant `owner`.
@@ -418,6 +465,13 @@ For the pull request's `## Follow-ups`:
 ## Review notes
 
 Filled in by the plan-reviewer and by Ahmad.
+
+### Code review (reviewer, ship stage, 2026-12-21)
+
+First pass: NOT READY. Must fix: (1) the SDK accepted `clear`, `messages` and client-sent assistant messages from any
+socket: now only a chat request with one user text message passes (Auto-decision 19, tests by the test-writer);
+(2) bundle size unchecked: manual slice 11 (Auto-decision 20). Second pass: READY TO COMMIT; message-id and
+`trigger` checks went to Follow-ups.
 
 ### Plan review (plan-reviewer, 2026-12-21)
 

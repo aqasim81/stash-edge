@@ -79,10 +79,15 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T
 /**
  * Embeds the query, asks Vectorize for the `QUERY_TOP_K` nearest links (each call cut off after `timeoutMs`) and
  * reads their `done` rows from D1 (bound parameters only). Returns at most `TOP_K` of them, best first with their
- * `score`; a match without a `done` row is dropped.
+ * `score`; a match without a `done` row is dropped. `kind` tags the embedding in the gateway logs (`search` or `chat`).
  */
-export async function searchLinks(env: Env, query: string, timeoutMs = SEARCH_TIMEOUT_MS): Promise<SearchResult[]> {
-	const vector = await withTimeout(embed(env.AI, env.AI_GATEWAY, query, { kind: 'search' }), timeoutMs);
+export async function searchLinks(
+	env: Env,
+	query: string,
+	timeoutMs = SEARCH_TIMEOUT_MS,
+	kind: 'search' | 'chat' = 'search',
+): Promise<SearchResult[]> {
+	const vector = await withTimeout(embed(env.AI, env.AI_GATEWAY, query, { kind }), timeoutMs);
 	const { matches } = await withTimeout(
 		env.SEARCH_INDEX.query(vector, { topK: QUERY_TOP_K, returnValues: false, returnMetadata: 'none' }),
 		timeoutMs,

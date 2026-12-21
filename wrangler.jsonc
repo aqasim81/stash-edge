@@ -7,6 +7,8 @@
 	"name": "stash-edge",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-11-29",
+	// The Agents SDK (StashAgent, #8) needs Node.js APIs.
+	"compatibility_flags": ["nodejs_compat"],
 	"observability": {
 		"enabled": true,
 		"logs": { "enabled": true, "invocation_logs": true },
@@ -65,7 +67,19 @@
 			"namespace_id": "1005",
 			"simple": { "limit": 1, "period": 60 },
 		},
+		// "Ask your stash" (#8): 5 questions a minute per owner; each is 2 gateway calls (embed + answer).
+		{
+			"name": "CHAT_LIMITER",
+			"namespace_id": "1007",
+			"simple": { "limit": 5, "period": 60 },
+		},
 	],
+	/**
+	 * StashAgent (#8): one Agents SDK chat agent per owner, a SQLite-backed Durable Object. It holds the page's
+	 * hibernatable WebSocket (`GET /api/live`) and the chat history. The CI deploy creates the class from `migrations`.
+	 */
+	"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
 	"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 	"queues": {
 		"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links" }],
@@ -135,7 +149,14 @@
 					"namespace_id": "1005",
 					"simple": { "limit": 1, "period": 60 },
 				},
+				{
+					"name": "CHAT_LIMITER",
+					"namespace_id": "1007",
+					"simple": { "limit": 5, "period": 60 },
+				},
 			],
+			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
+			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
 			"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 			"queues": {
 				"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links" }],
@@ -188,7 +209,14 @@
 					"namespace_id": "1006",
 					"simple": { "limit": 1, "period": 60 },
 				},
+				{
+					"name": "CHAT_LIMITER",
+					"namespace_id": "1008",
+					"simple": { "limit": 5, "period": 60 },
+				},
 			],
+			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
+			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
 			"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 			"queues": {
 				"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],
@@ -238,7 +266,14 @@
 						"namespace_id": "1006",
 						"simple": { "limit": 1, "period": 60 },
 					},
+					{
+						"name": "CHAT_LIMITER",
+						"namespace_id": "1008",
+						"simple": { "limit": 5, "period": 60 },
+					},
 				],
+				// A preview has its own StashAgent namespace (live feed and chat); the binding must be repeated here.
+				"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 				"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 				"queues": {
 					"producers": [{ "binding": "LINKS_QUEUE", "queue": "stash-links-staging" }],

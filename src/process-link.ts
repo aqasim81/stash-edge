@@ -5,7 +5,9 @@ import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
 import { assertPublicHost } from './resolve-host';
 import { embed, embeddingText, indexLink, removeVector } from './search-index';
-import { FALLBACK_MODEL, SUMMARY_MODEL, summarise } from './summary';
+import { FALLBACK_MODEL, guardrailsCode, SUMMARY_MODEL, summarise } from './summary';
+import type { LinkStatus } from './agent';
+import { notifyOwner } from './live';
 
 /** The queue message for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
@@ -53,6 +55,9 @@ const EMBED_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '30 seconds
 /** Vectorize upsert step. */
 const INDEX_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
+/** Steps that tell the owner's agent a link's new status (Durable Object RPC); a live update never fails a link. */
+const NOTIFY_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '1 second', backoff: 'exponential' }, timeout: '10 seconds' };
+
 /** Steps that remove a failed link's R2 objects or its vector. */
 const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
@@ -84,6 +89,18 @@ async function removeOrLog<T extends Rpc.Serializable<T>>(
 }
 
 /**
+ * Runs the `notify <status>` step (`NOTIFY_STEP`), which tells the owner's agent the link's new status; a notify that
+ * still fails is only logged (`notify_failed`), never thrown. A replay gets the cached result and does not broadcast.
+ */
+async function notifyOrLog(step: WorkflowStep, env: Env, linkId: string, status: LinkStatus): Promise<void> {
+	try {
+		await step.do(`notify ${status}`, NOTIFY_STEP, () => notifyOwner(env.STASH_AGENT, linkId, status));
+	} catch (e) {
+		log('warn', 'notify_failed', { linkId, status, error: (e as Error).message });
+	}
+}
+
+/**
  * Workflow that processes one saved link: checks the address, reads the page Markdown (Browser Run, or the fallback),
  * checks the final address, takes a screenshot of the final URL (saved to R2), summarises the page with Workers AI
  * through AI Gateway (a failed summary only leaves it empty), embeds title and summary and upserts the vector into
@@ -101,6 +118,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 			await step.do('mark processing', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
 			});
+			await notifyOrLog(step, this.env, linkId, 'processing');
 
 			if (slot > 0) await step.sleep('wait for browser slot', slot * BROWSER_SLOT_SECONDS * 1000);
 			const host = new URL(url).hostname;
@@ -117,10 +135,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 			const summary = await this.summariseLink(step, linkId, page);
 
 			// Embedding and index: a failure (after the retries) fails the link, because `done` includes the search index.
-			const text = embeddingText(page.title, summary, page.text);
-			const { vector } = await step.do('embed', EMBED_STEP, async () => ({
-				vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }),
-			}));
+			const vector = await this.embedLink(step, linkId, page, summary);
 			await step.do('index', INDEX_STEP, () => indexLink(this.env.SEARCH_INDEX, linkId, vector));
 			indexed = true;
 
@@ -132,6 +147,29 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 			});
 		} catch (e) {
 			await this.markFailed(step, linkId, (e as Error).message, indexed);
+			return;
+		}
+		// Outside the `try`: a failed live update cannot mark a `done` link `failed`.
+		await notifyOrLog(step, this.env, linkId, 'done');
+	}
+
+	/**
+	 * Embeds the link's title and summary (or excerpt). When Guardrails block that (2016/2017), a second step embeds the
+	 * title alone, so the page is still findable by its title; a block there too, or any other `embed` error, is thrown
+	 * and fails the link.
+	 */
+	private async embedLink(step: WorkflowStep, linkId: string, page: PageText, summary: string | null): Promise<number[]> {
+		const embedStep = (name: string, text: string) =>
+			step.do(name, EMBED_STEP, async () => ({
+				vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }),
+			}));
+		try {
+			return (await embedStep('embed', embeddingText(page.title, summary, page.text))).vector;
+		} catch (e) {
+			const code = guardrailsCode((e as Error).message);
+			if (code === null) throw e;
+			log('warn', 'embed_blocked', { linkId, code });
+			return (await embedStep('embed (title only)', embeddingText(page.title, null, ''))).vector;
 		}
 	}
 
@@ -180,6 +218,7 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				},
 			);
 		} finally {
+			await notifyOrLog(step, this.env, linkId, 'failed');
 			await removeOrLog(step, 'remove objects', 'objects_not_removed', linkId, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
 			if (indexed) {
 				await removeOrLog(step, 'remove vector', 'vector_not_removed', linkId, () => removeVector(this.env.SEARCH_INDEX, linkId));

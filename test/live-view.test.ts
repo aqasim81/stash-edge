@@ -130,6 +130,10 @@ describe('chatTexts(frame): the conversation the page shows (#8)', () => {
 		expect(texts[0].text).toBe('That message is too long.');
 	});
 
+	it('maps chat_error refused to "That message was not accepted."', () => {
+		expect(chatTexts({ type: 'chat_error', error: 'refused' })).toEqual([{ role: 'error', text: 'That message was not accepted.' }]);
+	});
+
 	it.each([
 		['an unknown frame', { type: 'cf_agent_state', state: {} }],
 		['a final response frame without a body', { type: 'cf_agent_use_chat_response', id: 'req-1', body: '', done: true }],
