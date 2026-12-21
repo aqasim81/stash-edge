@@ -11,6 +11,15 @@ function section(text: string, title: string): string {
 	return lines.slice(start, end).join('\n');
 }
 
+describe('PROGRESS.md: the decision that a failed screenshot fails the link (#29)', () => {
+	it('the Decisions log has a line with #29, screenshot and failed', () => {
+		const decisions = section(progress, 'Decisions log');
+		expect(decisions, 'no ## Decisions log heading').not.toBe('');
+		const lines = decisions.split('\n').filter((l) => l.includes('#29') && l.includes('screenshot') && l.includes('failed'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});
+
 describe('PROGRESS.md: the staging reset (#26)', () => {
 	const commands = section(progress, 'Commands for Ahmad');
 	const resetLines = commands.split('\n').filter((l) => l.includes('Staging reset'));

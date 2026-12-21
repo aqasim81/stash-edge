@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import pkg from '../package.json';
 import { QUEUE_MAX_RETRIES } from '../src/link-status';
 import vitestConfigText from '../vitest.config.mts?raw';
 import wranglerText from '../wrangler.jsonc?raw';
 import { parseJsonc } from './jsonc';
 
+/** A queue consumer entry. */
+type Consumer = { queue: string; dead_letter_queue?: string; max_retries?: number; max_concurrency?: number };
+
 /** The parts of `wrangler.jsonc` these tests read. */
 type WranglerConfig = {
 	assets?: { run_worker_first?: unknown };
 	d1_databases?: unknown[];
-	queues?: { consumers?: { queue: string; dead_letter_queue?: string; max_retries?: number }[] };
+	queues?: { consumers?: Consumer[] };
+	env?: Record<string, { queues?: { consumers?: Consumer[] } } | undefined>;
 	observability?: {
 		enabled?: boolean;
 		logs?: { enabled?: boolean };
@@ -45,6 +50,19 @@ describe('wrangler.jsonc', () => {
 		expect(consumer?.max_retries).toBe(QUEUE_MAX_RETRIES);
 	});
 
+	it('runs every stash-links* consumer (top level, env.production, env.staging) with max_concurrency 1 (Browser Run pacing, #29)', () => {
+		const blocks = [
+			['top level', config.queues?.consumers],
+			['env.production', config.env?.production?.queues?.consumers],
+			['env.staging', config.env?.staging?.queues?.consumers],
+		] as const;
+		for (const [label, consumers] of blocks) {
+			const links = (consumers ?? []).filter((c) => c.queue.startsWith('stash-links') && !c.queue.endsWith('-dlq'));
+			expect(links.length, `${label} has no stash-links consumer`).toBeGreaterThan(0);
+			for (const c of links) expect(c.max_concurrency, `${label} ${c.queue}`).toBe(1);
+		}
+	});
+
 	it('turns on Workers Logs, sampled Traces and Issues', () => {
 		const o = config.observability;
 		expect(o?.logs?.enabled).toBe(true);
@@ -76,6 +94,12 @@ describe('wrangler.jsonc: R2 buckets', () => {
 
 	it('uses valid bucket names only (lowercase letters, digits and hyphens, 3 to 63 characters)', () => {
 		for (const name of names) expect(name, name).toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+	});
+});
+
+describe('package.json: npm run check', () => {
+	it('type-checks test/ too (tsc -p test/tsconfig.json)', () => {
+		expect(pkg.scripts.check).toContain('tsc -p test/tsconfig.json');
 	});
 });
 
