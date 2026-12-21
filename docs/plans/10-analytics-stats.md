@@ -154,7 +154,7 @@ Functions (each with a doc comment):
    dataset name in it (no request input):
 
    ```sql
-   SELECT blob1 AS status, SUM(_sample_interval) AS count,
+   SELECT blob1 AS status, SUM(_sample_interval) AS link_count,
      quantileExactWeighted(0.5)(double1, _sample_interval) AS total_ms, ... (double2..double7)
    FROM stash_metrics WHERE timestamp > NOW() - INTERVAL '1' DAY GROUP BY status FORMAT JSON
    ```
@@ -202,16 +202,16 @@ Only `GET` is routed; other methods fall to the 404 like other paths. The page g
 
 ## Slices
 
-- [ ] 1. `src/error-code.ts` (move `errorCode`), `src/metrics.ts` (`linkMetricsPoint`, `writeLinkMetrics`,
+- [x] 1. `src/error-code.ts` (move `errorCode`), `src/metrics.ts` (`linkMetricsPoint`, `writeLinkMetrics`,
       `recordLater`, `timed`); `test/metrics.test.ts` and `test/mcp.test.ts` green.
-- [ ] 2. `wrangler.jsonc`: `METRICS`, `METRICS_DATASET`, `STATS_LIMITER` in the four places; `npx wrangler types`;
+- [x] 2. `wrangler.jsonc`: `METRICS`, `METRICS_DATASET`, `STATS_LIMITER` in the four places; `npx wrangler types`;
       the config tests green.
-- [ ] 3. Workflow timings and the `record metrics` step; `test/process-link.test.ts` green.
-- [ ] 4. `queueLink` and `queue()` writes through `ctx.waitUntil()`; `test/links.test.ts` and `test/queue.test.ts` green.
-- [ ] 5. `src/stats.ts` and the route; `test/stats.test.ts` green.
-- [ ] 6. README: the `/api/stats` route and the metrics columns. PROGRESS.md: a "15. Analytics Engine: built (#10)"
+- [x] 3. Workflow timings and the `record metrics` step; `test/process-link.test.ts` green.
+- [x] 4. `queueLink` and `queue()` writes through `ctx.waitUntil()`; `test/links.test.ts` and `test/queue.test.ts` green.
+- [x] 5. `src/stats.ts` and the route; `test/stats.test.ts` green.
+- [x] 6. README: the `/api/stats` route and the metrics columns. PROGRESS.md: a "15. Analytics Engine: built (#10)"
       section, the decisions log lines (Design), the Commands for Ahmad rows, a demo step 4e (`/api/stats`).
-- [ ] 7. `npm run check` and `npm test -- --run` green.
+- [x] 7. `npm run check` and `npm test -- --run` green.
 - [ ] 8. (manual) Ahmad: create the API token and set the two secrets in production, staging and the staging
       previews (Commands for Ahmad), then check `/api/stats` on the live URL.
 
@@ -255,6 +255,24 @@ Only `GET` is routed; other methods fall to the 404 like other paths. The page g
 5. **Account id as a Worker secret** (`STATS_ACCOUNT_ID`), not a var. Why: it is a GitHub secret already; nothing
    about the account goes into the public repo. Alternative: a var in `wrangler.jsonc` (one secret fewer).
 6. **No stats panel on the page.** Why: not in the issue or PRD 6.7. Alternative: a small panel (follow-up if wanted).
+7. **Build: the Workflow's reason code strips an error class prefix first** (`NonRetryableError: HTTP 404` →
+   `http_404`), in `src/process-link.ts`; `errorCode` itself is unchanged, so `get_link` behaves as before. Why: a step
+   error can reach `run()` with its class name in front (as `BROWSER_RUN_FAILED` already allows). Alternative: strip
+   the prefix inside `errorCode` (changes the MCP tool's codes).
+8. **Build: `record metrics` calls `writeDataPoint` directly, not `writeLinkMetrics`.** Why: a throw must reach
+   `step.do()` so the step retries; after its retries `recordMetrics` logs `metrics_failed`. `writeLinkMetrics`
+   (never throws) is for `recordLater` in the handlers. Alternative: `writeLinkMetrics` in the step (no retries).
+9. **Build: `stats_failed` logs the HTTP status, or the error's name (`TimeoutError`, `TypeError`) for a thrown
+   fetch, not its message.** Why: a runtime's network error message can include the request URL, which holds the
+   account id. Alternative: the message (the plan's wording), with the risk above.
+10. **Build: lint-only edits to the committed tests.** Once `wrangler types` added the new bindings to `Env`, ESLint
+    flagged the test-writer's `as` casts as unnecessary (`eslint --fix` removed them in `test/links.test.ts`,
+    `test/metrics.test.ts`, `test/queue.test.ts`), and `expect.any(Number)` in the `timed` test was an unsafe `any`
+    (now `ms: result.ms` plus a `typeof` check). No assertion was weakened.
+11. **Ship: SQL aliases `link_count` and `<key>_ms`** instead of `count` and bare keys like `index` (reviewer
+    suggestion). Why: `count` is a function name and `index` a keyword; Analytics Engine SQL runs only remotely, so a
+    parser rejection would show up only as a constant 503 in production. Alternative: keep the plan's `count` and
+    rely on the manual live check.
 
 ## Review notes
 

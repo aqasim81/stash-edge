@@ -5,9 +5,11 @@ import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
 import { assertPublicHost } from './resolve-host';
 import { embed, embeddingText, indexLink, removeVector } from './search-index';
-import { FALLBACK_MODEL, guardrailsCode, SUMMARY_MODEL, summarise } from './summary';
+import { FALLBACK_MODEL, guardrailsCode, SUMMARY_MODEL, summarise, type SummaryModel } from './summary';
 import type { LinkStatus } from './agent';
 import { notifyOwner } from './live';
+import { errorCode } from './error-code';
+import { linkMetricsPoint, timed, type LinkMetrics } from './metrics';
 
 /** The queue message for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
@@ -58,8 +60,23 @@ const INDEX_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds'
 /** Steps that tell the owner's agent a link's new status (Durable Object RPC); a live update never fails a link. */
 const NOTIFY_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '1 second', backoff: 'exponential' }, timeout: '10 seconds' };
 
+/** The `record metrics` step (#10): one Analytics Engine write; a metrics failure never fails a link. */
+const METRICS_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '1 second', backoff: 'exponential' }, timeout: '10 seconds' };
+
 /** Steps that remove a failed link's R2 objects or its vector. */
 const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
+
+/** Step times in ms of one link (#10), summed from the `ms` of the step results; a step that did not run counts 0. */
+type Timings = { read: number; screenshot: number; summary: number; embed: number; index: number };
+
+/** An error class name in front of a step error that reached the Workflow (`NonRetryableError: HTTP 404`). */
+const ERROR_CLASS_PREFIX = /^[A-Z]\w*Error: /;
+
+/** Adds the `ms` of a step result to `timings[key]`; a result without `ms` (cached before #10, or a mock) adds 0. */
+function addTime(timings: Timings, key: keyof Timings, result: unknown): void {
+	const ms = (result as { ms?: unknown } | null)?.ms;
+	if (typeof ms === 'number' && Number.isFinite(ms)) timings[key] += ms;
+}
 
 /**
  * A step error from Browser Run itself (`browser_run_...`). A step error can reach the Workflow with its class name
@@ -114,6 +131,8 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 		const { linkId, url, slot = 0 } = event.payload;
 		// Set once `index` returned (also from its cached result on replay): a failure after it removes the vector.
 		let indexed = false;
+		// Filled from step results, so cached results on replay give the same numbers (#10).
+		const timings: Timings = { read: 0, screenshot: 0, summary: 0, embed: 0, index: 0 };
 		try {
 			const marked = await step.do('mark processing', async () => {
 				const { meta } = await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
@@ -130,20 +149,24 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 			if (slot > 0) await step.sleep('wait for browser slot', slot * BROWSER_SLOT_SECONDS * 1000);
 			const host = new URL(url).hostname;
 			await step.do('check address', DNS_STEP, () => checkHost(host));
-			const page = await this.readPageText(step, linkId, url);
+			const page = await this.readPageText(step, linkId, url, timings);
 			const finalHost = new URL(page.finalUrl).hostname;
 			if (finalHost !== host) await step.do('check final address', DNS_STEP, () => checkHost(finalHost));
 
 			await step.sleep('pace browser run', BROWSER_PACE);
-			const screenshotKey = await step.do('screenshot', BROWSER_STEP, () =>
-				takeScreenshot(this.env.BROWSER, this.env.SCREENSHOTS, linkId, page.finalUrl),
+			// A result cached before #10 is the plain key string.
+			const shot: { key: string; ms: number } | string = await step.do('screenshot', BROWSER_STEP, () =>
+				timed(async () => ({ key: await takeScreenshot(this.env.BROWSER, this.env.SCREENSHOTS, linkId, page.finalUrl) })),
 			);
+			addTime(timings, 'screenshot', shot);
+			const screenshotKey = typeof shot === 'string' ? shot : shot.key;
 
-			const summary = await this.summariseLink(step, linkId, page);
+			const summary = await this.summariseLink(step, linkId, page, timings);
 
 			// Embedding and index: a failure (after the retries) fails the link, because `done` includes the search index.
-			const vector = await this.embedLink(step, linkId, page, summary);
-			await step.do('index', INDEX_STEP, () => indexLink(this.env.SEARCH_INDEX, linkId, vector));
+			const vector = await this.embedLink(step, linkId, page, summary, timings);
+			const index = await step.do('index', INDEX_STEP, () => timed(() => indexLink(this.env.SEARCH_INDEX, linkId, vector)));
+			addTime(timings, 'index', index);
 			indexed = true;
 
 			await step.do('mark done', async () => {
@@ -153,11 +176,32 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 				log('info', 'link_done', { linkId });
 			});
 		} catch (e) {
-			await this.markFailed(step, linkId, (e as Error).message, indexed);
+			const error = (e as Error).message;
+			await this.markFailed(step, linkId, error, indexed);
+			const reason = errorCode(error.replace(ERROR_CLASS_PREFIX, '')) ?? 'processing_failed';
+			await this.recordMetrics(step, event.timestamp, { linkId, status: 'failed', reason, source: 'workflow', ...timings });
 			return;
 		}
-		// Outside the `try`: a failed live update cannot mark a `done` link `failed`.
+		// Outside the `try`: a failed live update or metrics write cannot mark a `done` link `failed`.
 		await notifyOrLog(step, this.env, linkId, 'done');
+		await this.recordMetrics(step, event.timestamp, { linkId, status: 'done', reason: '', source: 'workflow', ...timings });
+	}
+
+	/**
+	 * The `record metrics` step (#10): adds the total time since the instance was created (wall time, with the sleeps)
+	 * and writes the link's one data point. Returns `{ recorded }` with the AI latency; a write that still fails after
+	 * its retries is only logged (`metrics_failed`), never thrown.
+	 */
+	private async recordMetrics(step: WorkflowStep, startedAt: Date, m: LinkMetrics & Timings): Promise<void> {
+		try {
+			await step.do('record metrics', METRICS_STEP, () => {
+				const recorded = { ...m, total: Math.max(0, Date.now() - startedAt.getTime()) };
+				this.env.METRICS.writeDataPoint(linkMetricsPoint(recorded));
+				return Promise.resolve({ recorded: { ...recorded, ai: m.summary + m.embed } });
+			});
+		} catch (e) {
+			log('warn', 'metrics_failed', { linkId: m.linkId, error: (e as Error).message });
+		}
 	}
 
 	/**
@@ -165,11 +209,14 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 	 * title alone, so the page is still findable by its title; a block there too, or any other `embed` error, is thrown
 	 * and fails the link.
 	 */
-	private async embedLink(step: WorkflowStep, linkId: string, page: PageText, summary: string | null): Promise<number[]> {
-		const embedStep = (name: string, text: string) =>
-			step.do(name, EMBED_STEP, async () => ({
-				vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }),
-			}));
+	private async embedLink(step: WorkflowStep, linkId: string, page: PageText, summary: string | null, timings: Timings): Promise<number[]> {
+		const embedStep = async (name: string, text: string) => {
+			const result = await step.do(name, EMBED_STEP, () =>
+				timed(async () => ({ vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }) })),
+			);
+			addTime(timings, 'embed', result);
+			return result;
+		};
 		try {
 			return (await embedStep('embed', embeddingText(page.title, summary, page.text))).vector;
 		} catch (e) {
@@ -186,24 +233,26 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 	 * `summary_failed` and returns `null`: a summary never fails the link. Steps return an object, never a bare `null`,
 	 * so a cached or mocked result is always explicit.
 	 */
-	private async summariseLink(step: WorkflowStep, linkId: string, page: PageText): Promise<string | null> {
+	private async summariseLink(step: WorkflowStep, linkId: string, page: PageText, timings: Timings): Promise<string | null> {
 		const gateway = this.env.AI_GATEWAY;
 		const input: PageText = { title: page.title, text: page.text };
+		const summaryStep = async (name: string, model: SummaryModel) => {
+			const result = await step.do(name, SUMMARY_STEP, () =>
+				timed(async () => ({ summary: await summarise(this.env.AI, model, gateway, linkId, input) })),
+			);
+			addTime(timings, 'summary', result);
+			return result.summary;
+		};
 		let reason = 'summary_empty';
 		try {
-			const main = await step.do('summarise', SUMMARY_STEP, async () => ({
-				summary: await summarise(this.env.AI, SUMMARY_MODEL, gateway, linkId, input),
-			}));
-			if (main.summary !== null) return main.summary;
+			const main = await summaryStep('summarise', SUMMARY_MODEL);
+			if (main !== null) return main;
 		} catch (e) {
 			reason = (e as Error).message;
 		}
 		log('warn', 'summary_fallback', { linkId, gateway, reason });
 		try {
-			const fallback = await step.do('summarise (fallback)', SUMMARY_STEP, async () => ({
-				summary: await summarise(this.env.AI, FALLBACK_MODEL, gateway, linkId, input),
-			}));
-			return fallback.summary;
+			return await summaryStep('summarise (fallback)', FALLBACK_MODEL);
 		} catch (e2) {
 			log('warn', 'summary_failed', { linkId, gateway, error: (e2 as Error).message });
 			return null;
@@ -239,24 +288,27 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 	 * Returns the title, excerpt and the page's final URL. A step result cached by the version before #29 (no
 	 * `finalUrl`; a plain HTML key) is still accepted on replay, with the first URL as the final URL.
 	 */
-	private async readPageText(step: WorkflowStep, linkId: string, url: string): Promise<PageRead> {
+	private async readPageText(step: WorkflowStep, linkId: string, url: string, timings: Timings): Promise<PageRead> {
 		try {
 			const read: PageText & { finalUrl?: string } = await step.do('read page', BROWSER_STEP, () =>
-				readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url),
+				timed(() => readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url)),
 			);
-			return { ...read, finalUrl: read.finalUrl ?? url };
+			addTime(timings, 'read', read);
+			return { title: read.title, text: read.text, finalUrl: read.finalUrl ?? url };
 		} catch (e) {
 			const reason = (e as Error).message;
 			if (!BROWSER_RUN_FAILED.test(reason)) throw e;
 			const result: { key: string; finalUrl: string } | string = await step.do('fetch page (fallback)', FETCH_STEP, async () => {
 				log('warn', 'page_fallback', { linkId, reason });
-				return fetchPageHtml(this.env.SCREENSHOTS, linkId, url);
+				return timed(() => fetchPageHtml(this.env.SCREENSHOTS, linkId, url));
 			});
+			addTime(timings, 'read', result);
 			const fetched = typeof result === 'string' ? { key: result, finalUrl: url } : result;
 			const text = await step.do('convert page (fallback)', CONVERT_STEP, () =>
-				convertPage(this.env.AI, this.env.SCREENSHOTS, linkId, fetched.key),
+				timed(() => convertPage(this.env.AI, this.env.SCREENSHOTS, linkId, fetched.key)),
 			);
-			return { ...text, finalUrl: fetched.finalUrl };
+			addTime(timings, 'read', text);
+			return { title: text.title, text: text.text, finalUrl: fetched.finalUrl };
 		}
 	}
 }

@@ -663,8 +663,7 @@ describe('POST /api/links: a link that fails before any Workflow writes one data
 		const t = makeTestEnv();
 		t.send.mockRejectedValueOnce(new Error('queue down'));
 		const metrics = fakeMetrics();
-		// Cast: METRICS is added to `Env` by `wrangler types` once the binding exists (#10).
-		const testEnv = { ...t.env, METRICS: metrics.dataset } as unknown as Env;
+		const testEnv = { ...t.env, METRICS: metrics.dataset };
 
 		const { res, waitUntil } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-queue-send-fails');
 
@@ -680,7 +679,7 @@ describe('POST /api/links: a link that fails before any Workflow writes one data
 		mockSiteverify(true);
 		spyOnConsole();
 		const metrics = fakeMetrics();
-		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset } as unknown as Env;
+		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset };
 
 		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-save-ok');
 
@@ -692,7 +691,7 @@ describe('POST /api/links: a link that fails before any Workflow writes one data
 		mockSiteverify(true);
 		spyOnConsole();
 		const metrics = fakeMetrics();
-		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset } as unknown as Env;
+		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset };
 		const url = 'https://example.com/metrics-done-again';
 		await insertLink('metrics-done-again-1', url, '2020-01-01T00:00:00.000Z');
 		await env.DB.prepare("UPDATE links SET status = 'done' WHERE id = ?").bind('metrics-done-again-1').run();
@@ -709,7 +708,7 @@ describe('POST /api/links: a link that fails before any Workflow writes one data
 		const t = makeTestEnv();
 		t.send.mockRejectedValueOnce(new Error('queue down'));
 		const metrics = fakeMetrics();
-		const testEnv = { ...t.env, DB: updateFailingDb(), METRICS: metrics.dataset } as unknown as Env;
+		const testEnv = { ...t.env, DB: updateFailingDb(), METRICS: metrics.dataset };
 
 		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-mark-failed-error');
 
@@ -723,7 +722,7 @@ describe('POST /api/links: a link that fails before any Workflow writes one data
 		const t = makeTestEnv();
 		t.send.mockRejectedValueOnce(new Error('queue down'));
 		const metrics = fakeMetrics(new Error('analytics engine unavailable'));
-		const testEnv = { ...t.env, METRICS: metrics.dataset } as unknown as Env;
+		const testEnv = { ...t.env, METRICS: metrics.dataset };
 
 		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-write-throws');
 

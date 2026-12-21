@@ -34,7 +34,8 @@
 	 * https://developers.cloudflare.com/workers/configuration/secrets/
 	 */
 	// AI Gateway for every Workers AI summary call (milestone 8, #5). Not a binding: the id goes in `env.AI.run(..., { gateway })`.
-	"vars": { "AI_GATEWAY": "stash" },
+	// METRICS_DATASET (#10): the Analytics Engine dataset `GET /api/stats` reads; the same name as the METRICS binding's.
+	"vars": { "AI_GATEWAY": "stash", "METRICS_DATASET": "stash_metrics" },
 	/**
 	 * Static Assets
 	 * https://developers.cloudflare.com/workers/static-assets/binding/
@@ -86,6 +87,12 @@
 			"namespace_id": "1011",
 			"simple": { "limit": 10, "period": 60 },
 		},
+		// Stats (#10): 10 a minute per IP on `GET /api/stats`; each uncached call is one Analytics Engine SQL read query.
+		{
+			"name": "STATS_LIMITER",
+			"namespace_id": "1013",
+			"simple": { "limit": 10, "period": 60 },
+		},
 	],
 	/**
 	 * StashAgent (#8): one Agents SDK chat agent per owner, a SQLite-backed Durable Object. It holds the page's
@@ -122,6 +129,11 @@
 	 * deploy ignores the flag.
 	 */
 	"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
+	/**
+	 * Metrics (#10): one Analytics Engine data point per link that ends. The dataset is created by the first write;
+	 * local writes are thrown away. `GET /api/stats` reads it with the SQL API.
+	 */
+	"analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "stash_metrics" }],
 	// OAUTH_KV (#9): the MCP server's OAuth clients, grants and token hashes (Workers OAuth Provider).
 	"kv_namespaces": [
 		{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" },
@@ -141,7 +153,7 @@
 	"env": {
 		"production": {
 			"name": "stash-edge",
-			"vars": { "AI_GATEWAY": "stash" },
+			"vars": { "AI_GATEWAY": "stash", "METRICS_DATASET": "stash_metrics" },
 			"d1_databases": [
 				{
 					"binding": "DB",
@@ -181,6 +193,11 @@
 					"namespace_id": "1011",
 					"simple": { "limit": 10, "period": 60 },
 				},
+				{
+					"name": "STATS_LIMITER",
+					"namespace_id": "1013",
+					"simple": { "limit": 10, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -202,6 +219,7 @@
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots" }],
 			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search", "remote": true }],
+			"analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "stash_metrics" }],
 			"kv_namespaces": [
 				{ "binding": "CACHE", "id": "16177270b1c145f88d23807cfd5b6473" },
 				{ "binding": "OAUTH_KV", "id": "4ea263aac34347f9a89449e2a9e23535" },
@@ -214,7 +232,7 @@
 		"staging": {
 			"name": "stash-edge-staging",
 			// Vars are not inherited; previews set their own (for search).
-			"vars": { "AI_GATEWAY": "stash-staging" },
+			"vars": { "AI_GATEWAY": "stash-staging", "METRICS_DATASET": "stash_metrics_staging" },
 			"d1_databases": [
 				{
 					"binding": "DB",
@@ -254,6 +272,11 @@
 					"namespace_id": "1012",
 					"simple": { "limit": 10, "period": 60 },
 				},
+				{
+					"name": "STATS_LIMITER",
+					"namespace_id": "1014",
+					"simple": { "limit": 10, "period": 60 },
+				},
 			],
 			"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
 			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["StashAgent"] }],
@@ -275,6 +298,7 @@
 			"ai": { "binding": "AI" },
 			"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
 			"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
+			"analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "stash_metrics_staging" }],
 			"kv_namespaces": [
 				{ "binding": "CACHE", "id": "b026b781c7df4150875bebd8caa7399c" },
 				{ "binding": "OAUTH_KV", "id": "dc2d952266fa474ea9579c771615ddf0" },
@@ -324,6 +348,11 @@
 						"namespace_id": "1012",
 						"simple": { "limit": 10, "period": 60 },
 					},
+					{
+						"name": "STATS_LIMITER",
+						"namespace_id": "1014",
+						"simple": { "limit": 10, "period": 60 },
+					},
 				],
 				// A preview has its own StashAgent namespace (live feed and chat); the binding must be repeated here.
 				"durable_objects": { "bindings": [{ "name": "STASH_AGENT", "class_name": "StashAgent" }] },
@@ -334,8 +363,10 @@
 				// Previews serve the screenshots the staging Workflow writes; they never run the Workflow, so no BROWSER.
 				"r2_buckets": [{ "binding": "SCREENSHOTS", "bucket_name": "stash-screenshots-staging" }],
 				// Search on a preview: it embeds the query (AI through the staging gateway) and reads what staging indexed.
-				"vars": { "AI_GATEWAY": "stash-staging" },
+				"vars": { "AI_GATEWAY": "stash-staging", "METRICS_DATASET": "stash_metrics_staging" },
 				"ai": { "binding": "AI" },
+				// Metrics (#10): previews write to staging's dataset, never to production's.
+				"analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "stash_metrics_staging" }],
 				"vectorize": [{ "binding": "SEARCH_INDEX", "index_name": "stash-search-staging" }],
 				// The MCP sign-in on a preview keeps its OAuth data in the staging namespace (tokens are bound to the preview URL).
 				"kv_namespaces": [

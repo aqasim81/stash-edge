@@ -44,7 +44,7 @@ describe('linkMetricsPoint: one data point per link that ends (#10)', () => {
 	});
 
 	it('sets the AI latency (double7) to summary + embed', () => {
-		const point = linkMetricsPoint({ ...DONE, summary: 1_000, embed: 234 } as Metrics);
+		const point = linkMetricsPoint({ ...DONE, summary: 1_000, embed: 234 });
 		expect(point.doubles?.[6]).toBe(1_234);
 	});
 
@@ -61,13 +61,13 @@ describe('linkMetricsPoint: one data point per link that ends (#10)', () => {
 			summary: 0,
 			embed: 0,
 			index: 0,
-		} as Metrics);
+		});
 		expect(point.blobs).toEqual(['failed', 'http_404', 'metrics-failed-1', 'workflow']);
 		expect(point.doubles).toEqual([12_345, 100, 200, 0, 0, 0, 0]);
 	});
 
 	it('counts every time that is not given as 0 (a link that failed before any Workflow)', () => {
-		const point = linkMetricsPoint({ linkId: 'metrics-save-1', status: 'failed', reason: 'queue_send_failed', source: 'save' } as Metrics);
+		const point = linkMetricsPoint({ linkId: 'metrics-save-1', status: 'failed', reason: 'queue_send_failed', source: 'save' });
 		expect(point).toEqual({
 			indexes: ['link'],
 			blobs: ['failed', 'queue_send_failed', 'metrics-save-1', 'save'],
@@ -146,7 +146,8 @@ describe('timed: adds the elapsed ms to a step result (#10)', () => {
 	it('returns the result of fn with ms, a number >= 0, and keeps the other fields', async () => {
 		const result = await timed(() => Promise.resolve({ title: 'T', text: 'page text', finalUrl: 'https://example.com/' }));
 
-		expect(result).toEqual({ title: 'T', text: 'page text', finalUrl: 'https://example.com/', ms: expect.any(Number) });
+		expect(result).toEqual({ title: 'T', text: 'page text', finalUrl: 'https://example.com/', ms: result.ms });
+		expect(typeof result.ms).toBe('number');
 		expect(result.ms).toBeGreaterThanOrEqual(0);
 	});
 

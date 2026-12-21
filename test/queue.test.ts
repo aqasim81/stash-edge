@@ -385,8 +385,7 @@ async function runQueueWithCtx(batch: MessageBatch<LinkMessage>, testEnv: Env) {
 
 /** A test env with the given fake Workflow and a fake `METRICS` dataset (#10). */
 function envWithMetrics(binding: Env['PROCESS_LINK'], metrics: FakeMetrics): Env {
-	// Cast: METRICS is added to `Env` by `wrangler types` once the binding exists (#10).
-	return { ...envWith(binding), METRICS: metrics.dataset } as unknown as Env;
+	return { ...envWith(binding), METRICS: metrics.dataset };
 }
 
 describe('queue consumer: a link that fails on its last delivery writes one data point (#10)', () => {
