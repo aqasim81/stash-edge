@@ -10,6 +10,7 @@ import {
 	insertLink,
 	loggedLines,
 	makeTestEnv,
+	mockOutsideStepsOk,
 	mockSiteverify,
 	setLinkStatus,
 	spyOnConsole,
@@ -64,7 +65,7 @@ describe('queue consumer', () => {
 		await insertLink(message.linkId, message.url);
 		await using introspector = await introspectWorkflow(env.PROCESS_LINK);
 		await introspector.modifyAll(async (m) => {
-			await m.mockStepResult({ name: 'fetch title' }, 'Queue start');
+			await mockOutsideStepsOk(m, 'Queue start');
 		});
 
 		const batch = makeBatch([message], 'start');
@@ -88,7 +89,7 @@ describe('queue consumer', () => {
 		await insertLink(message.linkId, message.url);
 		await using introspector = await introspectWorkflow(env.PROCESS_LINK);
 		await introspector.modifyAll(async (m) => {
-			await m.mockStepResult({ name: 'fetch title' }, 'Queue repeat');
+			await mockOutsideStepsOk(m, 'Queue repeat');
 		});
 		const testEnv = makeTestEnv().env;
 
@@ -118,7 +119,7 @@ describe('queue consumer', () => {
 		for (const m of messages) await insertLink(m.linkId, m.url);
 		await using introspector = await introspectWorkflow(env.PROCESS_LINK);
 		await introspector.modifyAll(async (m) => {
-			await m.mockStepResult({ name: 'fetch title' }, 'Queue two');
+			await mockOutsideStepsOk(m, 'Queue two');
 		});
 
 		const result = await runQueue(makeBatch(messages, 'two'), makeTestEnv().env);

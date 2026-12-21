@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { expect, vi, type MockInstance } from 'vitest';
+import { expect, vi, type Mock, type MockInstance } from 'vitest';
 import worker from '../src/index';
 import type { LinkMessage } from '../src/process-link';
 
@@ -237,4 +237,137 @@ export function updateFailingDb(): D1Database {
 		exec: real.exec.bind(real),
 		withSession: real.withSession.bind(real),
 	} as unknown as D1Database;
+}
+
+/** A fresh UUID, so tests that share one R2 bucket (storage is isolated per file, not per test) never collide. */
+export function uniqueId(): string {
+	return crypto.randomUUID();
+}
+
+/** An object read back from R2: its bytes, its text and its stored content type. */
+export type StoredObject = { bytes: Uint8Array; text: string; contentType: string | undefined };
+
+/** Reads an R2 object (the body is always consumed), or null if there is none. */
+export async function readStored(bucket: R2Bucket, key: string): Promise<StoredObject | null> {
+	const object = await bucket.get(key);
+	if (!object) return null;
+	const bytes = new Uint8Array(await object.arrayBuffer());
+	return { bytes, text: new TextDecoder().decode(bytes), contentType: object.httpMetadata?.contentType };
+}
+
+/** Lists every key in an R2 bucket that starts with `prefix`. */
+export async function listKeys(bucket: R2Bucket, prefix: string): Promise<string[]> {
+	const keys: string[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await bucket.list({ prefix, cursor });
+		keys.push(...page.objects.map((o) => o.key));
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor);
+	return keys;
+}
+
+/** Deletes an R2 object (no error if it does not exist). */
+export async function deleteObject(bucket: R2Bucket, key: string): Promise<void> {
+	await bucket.delete(key);
+}
+
+/** The Browser Run quick actions the app uses. */
+export type QuickActionName = 'screenshot' | 'markdown';
+
+/**
+ * One scripted answer of the fake Browser Run:
+ * - `{ image }`: a 200 with the bytes (content type `image/jpeg` unless `contentType` is given);
+ * - `{ markdown, meta? }`: a 200 JSON `{ success: true, result: markdown, meta }`;
+ * - `{ json, status? }`: any JSON body (default status 200);
+ * - `{ text, status?, contentType? }`: a body that is not JSON (default status 200, `text/html`);
+ * - `{ status, errors? }`: an error JSON `{ success: false, errors }` with that status;
+ * - `{ throws }`: `quickAction` rejects with this error.
+ */
+export type BrowserAnswer =
+	| { image: Uint8Array; contentType?: string }
+	| { markdown: string; meta?: Record<string, unknown> }
+	| { json: unknown; status?: number }
+	| { text: string; status?: number; contentType?: string }
+	| { status: number; errors?: { code: number; message: string }[] }
+	| { throws: Error };
+
+/** The fake `quickAction`: a mock that records each call's action and options. */
+export type QuickActionMock = Mock<(action: string, options: Record<string, unknown>) => Promise<Response>>;
+
+/** The header Browser Run uses to report the browser time used. */
+const BROWSER_MS_HEADER = { 'x-browser-ms-used': '1234' };
+
+/** Builds a fresh Response for one scripted answer. */
+function browserResponse(answer: Exclude<BrowserAnswer, { throws: Error }>): Response {
+	if ('image' in answer) {
+		return new Response(answer.image, {
+			status: 200,
+			headers: { 'content-type': answer.contentType ?? 'image/jpeg', ...BROWSER_MS_HEADER },
+		});
+	}
+	if ('markdown' in answer) {
+		const body: Record<string, unknown> = { success: true, result: answer.markdown };
+		if (answer.meta) body.meta = answer.meta;
+		return Response.json(body, { status: 200, headers: BROWSER_MS_HEADER });
+	}
+	if ('json' in answer) return Response.json(answer.json, { status: answer.status ?? 200, headers: BROWSER_MS_HEADER });
+	if ('text' in answer) {
+		return new Response(answer.text, {
+			status: answer.status ?? 200,
+			headers: { 'content-type': answer.contentType ?? 'text/html', ...BROWSER_MS_HEADER },
+		});
+	}
+	const errors = answer.errors ?? [{ code: 2000, message: `failed with ${answer.status}` }];
+	return Response.json({ success: false, errors }, { status: answer.status, headers: BROWSER_MS_HEADER });
+}
+
+/**
+ * A fake Browser Run binding. Each action answers from its script: one answer for every call, or a list answered in
+ * order (the last one repeats). An action without a script rejects, so a test never reaches a real browser.
+ */
+export function fakeBrowser(script: Partial<Record<QuickActionName, BrowserAnswer | BrowserAnswer[]>>): {
+	browser: BrowserRun;
+	quickAction: QuickActionMock;
+} {
+	const calls: Record<string, number> = {};
+	const quickAction: QuickActionMock = vi.fn((action: string) => {
+		const entry = script[action as QuickActionName];
+		if (!entry) return Promise.reject(new Error(`Unexpected quick action in a test: ${action}`));
+		const list = Array.isArray(entry) ? entry : [entry];
+		const n = calls[action] ?? 0;
+		calls[action] = n + 1;
+		const answer = list[Math.min(n, list.length - 1)];
+		if ('throws' in answer) return Promise.reject(answer.throws);
+		return Promise.resolve(browserResponse(answer));
+	});
+	return { browser: { quickAction } as unknown as BrowserRun, quickAction };
+}
+
+/** The fake `toMarkdown` (single-document form). */
+export type ToMarkdownMock = Mock<(doc: MarkdownDocument) => Promise<ConversionResponse>>;
+
+/** A fake Workers AI binding whose `toMarkdown` gives `{ markdown }` as a success or `{ error }` as `format: 'error'`. */
+export function fakeAi(answer: { markdown: string } | { error: string }): { ai: Ai; toMarkdown: ToMarkdownMock } {
+	const toMarkdown: ToMarkdownMock = vi.fn((doc: MarkdownDocument) => {
+		const base = { id: 'conv-1', name: doc.name, mimeType: doc.blob.type };
+		if ('error' in answer) return Promise.resolve({ ...base, format: 'error' as const, error: answer.error });
+		return Promise.resolve({ ...base, format: 'markdown' as const, tokens: 10, data: answer.markdown });
+	});
+	return { ai: { toMarkdown } as unknown as Ai, toMarkdown };
+}
+
+/** The part of a Workflow instance modifier these helpers use. */
+type StepMocker = { mockStepResult(step: { name: string }, result: unknown): Promise<void> };
+
+/**
+ * Mocks the ProcessLink steps that call outside services (Browser Run, the site, Workers AI) with successes, so a
+ * test that starts real Workflow instances never reaches the local Chrome or Workers AI. The fallback steps are
+ * mocked too, in case they run.
+ */
+export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg'): Promise<void> {
+	await m.mockStepResult({ name: 'screenshot' }, key);
+	await m.mockStepResult({ name: 'read page' }, { title, text: 'page text' });
+	await m.mockStepResult({ name: 'fetch page (fallback)' }, 'pages/test.html');
+	await m.mockStepResult({ name: 'convert page (fallback)' }, { title, text: 'page text' });
 }
