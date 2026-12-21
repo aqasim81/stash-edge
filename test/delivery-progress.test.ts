@@ -77,3 +77,12 @@ describe('PROGRESS.md: the summary fallback stays a Workflow step until a dynami
 		expect(lines.length).toBeGreaterThan(0);
 	});
 });
+
+describe('PROGRESS.md: the demo step "Search in plain words" (#6)', () => {
+	it('the Demo script has a search line naming /api/search or Search, together with KV', () => {
+		const demo = section(progress, 'Demo script (fill in as milestones land)');
+		expect(demo, 'no ## Demo script heading').not.toBe('');
+		const lines = demo.split('\n').filter((l) => (l.includes('/api/search') || l.includes('Search')) && l.includes('KV'));
+		expect(lines.length).toBeGreaterThan(0);
+	});
+});

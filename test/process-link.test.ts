@@ -3,7 +3,16 @@ import { env } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BROWSER_PACE, BROWSER_SLOT_SECONDS } from '../src/process-link';
-import { allLoggedLines, expectOnlySiteverify, getLink, insertLink, loggedLines, mockSiteverify, spyOnConsole } from './helpers';
+import {
+	allLoggedLines,
+	expectOnlySiteverify,
+	fakeVector,
+	getLink,
+	insertLink,
+	loggedLines,
+	mockSiteverify,
+	spyOnConsole,
+} from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -22,6 +31,8 @@ const STEP = {
 	screenshot: 'screenshot',
 	summarise: 'summarise',
 	summariseFallback: 'summarise (fallback)',
+	embed: 'embed',
+	index: 'index',
 	markDone: 'mark done',
 	markFailed: 'mark failed',
 	removeObjects: 'remove objects',
@@ -40,10 +51,15 @@ type StepMocks = {
 	screenshot?: StepMock;
 	summarise?: StepMock;
 	summariseFallback?: StepMock;
+	embed?: StepMock;
+	index?: StepMock;
 };
 
 /** The summary the summary steps return by default (an object, never a bare null: Miniflare needs a truthy mock). */
 const DEFAULT_SUMMARY = { summary: 'A summary.' };
+
+/** The embedding the `embed` step returns by default (#6): 768 numbers, wrapped in an object (a truthy mock). */
+const DEFAULT_EMBEDDING = { vector: fakeVector() };
 
 /** The modifier passed to `instance.modify()`. */
 type Modifier = Parameters<Parameters<Awaited<ReturnType<typeof introspectWorkflowInstance>>['modify']>[0]>[0];
@@ -73,6 +89,9 @@ async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: Ste
 		[STEP.screenshot, mocks.screenshot ?? { result: `screenshots/${id}.jpg` }],
 		[STEP.summarise, mocks.summarise ?? { result: DEFAULT_SUMMARY }],
 		[STEP.summariseFallback, mocks.summariseFallback ?? { result: DEFAULT_SUMMARY }],
+		// The search index steps (#6): never reach Workers AI or Vectorize.
+		[STEP.embed, mocks.embed ?? { result: DEFAULT_EMBEDDING }],
+		[STEP.index, mocks.index ?? { result: { indexed: id } }],
 	];
 	for (const [name, mock] of all) {
 		if ('error' in mock) await m.mockStepError({ name }, mock.error);
@@ -145,7 +164,7 @@ describe('ProcessLink Workflow: success', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, summarise, mark done', async () => {
+	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, summarise, embed, index, mark done', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-step-names-1';
 		const url = 'https://example.com/workflow-step-names';
@@ -157,6 +176,8 @@ describe('ProcessLink Workflow: success', () => {
 		expect(await stepResult(instance, STEP.readPage)).toEqual({ title: 'T', text: 'page text', finalUrl: url });
 		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
 		expect(await stepResult(instance, STEP.summarise)).toEqual(DEFAULT_SUMMARY);
+		expect(await stepResult(instance, STEP.embed)).toEqual(DEFAULT_EMBEDDING);
+		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
 		await stepResult(instance, STEP.markDone);
 		await expectNoResult(instance, STEP.summariseFallback);
 		const link = await getLink(id);
@@ -765,5 +786,104 @@ describe('ProcessLink Workflow: an empty or failed summary does not fail the lin
 		expect(link?.summary).toBeNull();
 		await expectNoResult(instance, STEP.summarise);
 		await expectNoResult(instance, STEP.summariseFallback);
+	});
+});
+
+describe('ProcessLink Workflow: the search index (#6: done includes the search index, PRD 7)', () => {
+	it('runs embed and index after the summary and before mark done, and ends done with the summary', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-search-index-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-search-index', {
+			summarise: { result: { summary: 'Indexed text.' } },
+		});
+
+		expect(await stepResult(instance, STEP.summarise)).toEqual({ summary: 'Indexed text.' });
+		expect(await stepResult(instance, STEP.embed)).toEqual(DEFAULT_EMBEDDING);
+		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
+		await stepResult(instance, STEP.markDone);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBe('Indexed text.');
+		expect(link?.error).toBeNull();
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends failed when embed fails for good; index and mark done gave no result, and the R2 objects are removed', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-embed-fails-1';
+		for (const key of linkKeys(id)) await env.SCREENSHOTS.put(key, `object ${key}`);
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-fails', {
+			embed: { error: new Error('AiGatewayError: 3040: out of capacity') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('3040');
+		await expectNoResult(instance, STEP.index);
+		await expectNoResult(instance, STEP.markDone);
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends failed when embed throws a permanent NonRetryableError (3036 daily neurons used up)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-permanent-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-permanent', {
+			embed: { error: new NonRetryableError('AiGatewayError: 3036: You have used up your daily free allocation') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('3036');
+		await expectNoResult(instance, STEP.index);
+		await expectNoResult(instance, STEP.markDone);
+	});
+
+	it('ends failed when index fails for good; mark done gave no result', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-index-fails-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-index-fails', {
+			index: { error: new Error('VECTOR_UPSERT_ERROR: index unavailable') },
+		});
+
+		expect(await stepResult(instance, STEP.embed)).toEqual(DEFAULT_EMBEDDING);
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('VECTOR_UPSERT_ERROR');
+		await expectNoResult(instance, STEP.markDone);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('never embeds a link whose screenshot failed (no AI spend on a failed link)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-no-spend-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-no-spend', {
+			screenshot: { error: new NonRetryableError('browser_run_422: navigation timeout') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		await expectNoResult(instance, STEP.embed);
+		await expectNoResult(instance, STEP.index);
+	});
+
+	it('still embeds and indexes a link whose summary steps both came back empty (done, summary NULL)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-no-summary-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-no-summary', {
+			summarise: { result: { summary: null } },
+			summariseFallback: { result: { summary: null } },
+		});
+
+		expect(await stepResult(instance, STEP.embed)).toEqual(DEFAULT_EMBEDDING);
+		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.summary).toBeNull();
 	});
 });

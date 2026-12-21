@@ -389,13 +389,22 @@ type StepMocker = {
 /** The ProcessLink sleeps (Browser Run pacing), disabled by name only, never all sleeps. */
 export const PACING_SLEEPS = [{ name: 'pace browser run' }, { name: 'wait for browser slot' }];
 
+/** The length of an embedding of `@cf/baai/bge-base-en-v1.5` (#6). */
+export const VECTOR_LENGTH = 768;
+
+/** A fake embedding: `VECTOR_LENGTH` numbers, all `value`. */
+export function fakeVector(value = 0.01, length = VECTOR_LENGTH): number[] {
+	return Array<number>(length).fill(value);
+}
+
 /**
- * Mocks the ProcessLink steps that call outside services (DNS over HTTPS, Browser Run, the site, Workers AI) with
- * successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome or Workers AI. The
- * fallback steps are mocked too, in case they run. The summary steps (#5) return `{ summary: 'A summary.' }`. The two
- * pacing sleeps are disabled by name.
+ * Mocks the ProcessLink steps that call outside services (DNS over HTTPS, Browser Run, the site, Workers AI,
+ * Vectorize) with successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome,
+ * Workers AI or Vectorize. The fallback steps are mocked too, in case they run. The summary steps (#5) return
+ * `{ summary: 'A summary.' }`; `embed` (#6) returns `{ vector }` and `index` returns `{ indexed: <linkId> }` (both
+ * objects, so the mock is always used). The two pacing sleeps are disabled by name.
  */
-export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg'): Promise<void> {
+export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg', linkId = 'test-link'): Promise<void> {
 	const finalUrl = 'https://example.com/';
 	await m.disableSleeps(PACING_SLEEPS);
 	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
@@ -408,4 +417,55 @@ export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'sc
 	// The summary steps return an object, never a bare null, so the mock is always used (#5).
 	await m.mockStepResult({ name: 'summarise' }, { summary: 'A summary.' });
 	await m.mockStepResult({ name: 'summarise (fallback)' }, { summary: 'A summary.' });
+	// The search index steps (#6): Workers AI embedding and Vectorize upsert.
+	await m.mockStepResult({ name: 'embed' }, { vector: fakeVector() });
+	await m.mockStepResult({ name: 'index' }, { indexed: linkId });
+}
+
+/** A fake Workers KV namespace backed by a Map, with mocks to inspect `get` and `put`. */
+export type FakeKv = {
+	kv: KVNamespace;
+	store: Map<string, string>;
+	get: Mock<(key: string, type?: unknown) => Promise<unknown>>;
+	put: Mock<(key: string, value: unknown, options?: Record<string, unknown>) => Promise<void>>;
+};
+
+/**
+ * A fake KV namespace: `put` stores the value (as a string) in `store`, `get(key, 'json')` parses it, `get(key)`
+ * gives the string; a missing key gives `null`, as in KV.
+ */
+export function fakeKv(): FakeKv {
+	const store = new Map<string, string>();
+	const get: FakeKv['get'] = vi.fn((key: string, type?: unknown) => {
+		const value = store.get(key);
+		if (value === undefined) return Promise.resolve(null);
+		const wantsJson = type === 'json' || (typeof type === 'object' && type !== null && (type as { type?: unknown }).type === 'json');
+		return Promise.resolve(wantsJson ? (JSON.parse(value) as unknown) : value);
+	});
+	const put: FakeKv['put'] = vi.fn((key: string, value: unknown) => {
+		store.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+		return Promise.resolve();
+	});
+	return { kv: { get, put } as unknown as KVNamespace, store, get, put };
+}
+
+/** One match of the fake Vectorize `query`. */
+export type FakeMatch = { id: string; score: number };
+
+/** The fake Vectorize index: `query` and `upsert` mocks (and `insert`, which the app must never call). */
+export type FakeIndex = {
+	index: Vectorize;
+	query: Mock<(vector: number[], options?: Record<string, unknown>) => Promise<unknown>>;
+	upsert: Mock<(vectors: { id: string; values: number[] }[]) => Promise<unknown>>;
+	insert: Mock<(vectors: unknown[]) => Promise<unknown>>;
+};
+
+/** A fake Vectorize index: `query` answers `{ count, matches }` (or rejects with `error`), `upsert` a mutation id. */
+export function fakeIndex(matches: FakeMatch[] = [], error?: Error): FakeIndex {
+	const query: FakeIndex['query'] = vi.fn(() =>
+		error ? Promise.reject(error) : Promise.resolve({ count: matches.length, matches: matches.map((m) => ({ ...m })) }),
+	);
+	const upsert: FakeIndex['upsert'] = vi.fn(() => Promise.resolve({ mutationId: 'mutation-1' }));
+	const insert: FakeIndex['insert'] = vi.fn(() => Promise.reject(new Error('insert must not be used: upsert keeps one vector per link')));
+	return { index: { query, upsert, insert } as unknown as Vectorize, query, upsert, insert };
 }

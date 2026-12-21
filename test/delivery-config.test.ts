@@ -24,8 +24,15 @@ type R2Entry = { binding: string; bucket_name?: string };
 /** A rate limiter binding entry. */
 type RateLimitEntry = { name: string; namespace_id?: string; simple?: unknown };
 
+/** A Vectorize index binding entry. */
+type VectorizeEntry = { binding: string; index_name?: string; remote?: boolean };
+/** A KV namespace binding entry. */
+type KvEntry = { binding: string; id?: string };
+
 /** The bindings this app declares, at the top level, in an environment or in a previews block. */
 type Bindings = {
+	vectorize?: VectorizeEntry[];
+	kv_namespaces?: KvEntry[];
 	d1_databases?: D1Entry[];
 	queues?: { producers?: Producer[]; consumers?: Consumer[] };
 	workflows?: WorkflowEntry[];
@@ -45,12 +52,37 @@ type WranglerConfig = Bindings & { name?: string; env?: { production?: Environme
 /** The production D1 id (the live database). */
 const PROD_DB_ID = '596503a5-2c20-4867-a2e3-7afa6a5982ee';
 
-/** Every production id or name; none may appear as a value in a staging previews block. */
-const PROD_VALUES = [PROD_DB_ID, 'my-stash', 'stash-links', 'stash-links-dlq', 'process-link', '1001', 'stash-edge', 'stash-screenshots'];
-
 const config = parseJsonc<WranglerConfig>(wranglerText);
 const production = config.env?.production;
 const staging = config.env?.staging;
+
+/** Returns the Vectorize index bound as `SEARCH_INDEX` (#6). */
+function searchIndex(b: Bindings | undefined): VectorizeEntry | undefined {
+	return b?.vectorize?.find((v) => v.binding === 'SEARCH_INDEX');
+}
+
+/** Returns the KV namespace bound as `CACHE` (#6). */
+function cache(b: Bindings | undefined): KvEntry | undefined {
+	return b?.kv_namespaces?.find((k) => k.binding === 'CACHE');
+}
+
+/** The production KV namespace id, read from the config (empty when it is missing, so the list never holds undefined). */
+const PROD_CACHE_ID = cache(production)?.id ?? '';
+
+/** Every production id or name; none may appear as a value in a staging previews block. */
+const PROD_VALUES = [
+	PROD_DB_ID,
+	'my-stash',
+	'stash-links',
+	'stash-links-dlq',
+	'process-link',
+	'1001',
+	'stash-edge',
+	'stash-screenshots',
+	'stash-search',
+	'stash-cache',
+	...(PROD_CACHE_ID ? [PROD_CACHE_ID] : []),
+];
 
 /** Returns the D1 entry bound as `DB`. */
 function db(b: Bindings | undefined): D1Entry | undefined {
@@ -280,10 +312,13 @@ describe('wrangler.jsonc: SCREENSHOTS (R2), BROWSER (Browser Run) and AI (Worker
 		expect(staging?.ai?.binding).toBe('AI');
 	});
 
-	it('previews bind SCREENSHOTS to stash-screenshots-staging and neither BROWSER nor AI (they never run the Workflow)', () => {
+	it('previews bind SCREENSHOTS to stash-screenshots-staging and no BROWSER (they never run the Workflow)', () => {
 		expect(screenshots(previews)?.bucket_name).toBe('stash-screenshots-staging');
 		expect(previews?.browser).toBeUndefined();
-		expect(previews?.ai).toBeUndefined();
+	});
+
+	it('previews bind AI, so a search on a preview can embed its query (#6)', () => {
+		expect(previews?.ai?.binding).toBe('AI');
 	});
 });
 
@@ -307,8 +342,49 @@ describe('wrangler.jsonc: AI_GATEWAY var, the AI Gateway every summary call goes
 		expect(staging?.vars?.AI_GATEWAY).toBe('stash-staging');
 	});
 
-	it('previews set no AI_GATEWAY (they never run the Workflow)', () => {
+	it('previews set AI_GATEWAY to stash-staging, so a preview search goes through the staging gateway (#6)', () => {
 		expect(previews).toBeDefined();
-		expect(previews?.vars?.AI_GATEWAY).toBeUndefined();
+		expect(previews?.vars?.AI_GATEWAY).toBe('stash-staging');
+	});
+});
+
+describe('wrangler.jsonc: SEARCH_INDEX (Vectorize) and CACHE (KV) bindings (#6)', () => {
+	const previews = staging?.previews;
+
+	it('the top level binds SEARCH_INDEX to stash-search with remote: true (Vectorize has no local simulation)', () => {
+		expect(searchIndex(config)?.index_name).toBe('stash-search');
+		expect(searchIndex(config)?.remote).toBe(true);
+	});
+
+	it('production binds SEARCH_INDEX to stash-search with remote: true, equal to the top level', () => {
+		expect(searchIndex(production)?.index_name).toBe('stash-search');
+		expect(searchIndex(production)?.remote).toBe(true);
+		expect(production?.vectorize).toEqual(config.vectorize);
+	});
+
+	it('staging and previews bind SEARCH_INDEX to stash-search-staging', () => {
+		expect(searchIndex(staging)?.index_name).toBe('stash-search-staging');
+		expect(searchIndex(previews)?.index_name).toBe('stash-search-staging');
+	});
+
+	it('the top level binds CACHE with a non-empty id, equal to production (a bare deploy changes nothing)', () => {
+		const id = cache(config)?.id;
+		expect(typeof id).toBe('string');
+		expect(id?.trim()).not.toBe('');
+		expect(cache(production)?.id).toBe(id);
+		expect(production?.kv_namespaces).toEqual(config.kv_namespaces);
+	});
+
+	it("staging binds CACHE to its own non-empty id, and previews use staging's", () => {
+		const id = cache(staging)?.id;
+		expect(typeof id).toBe('string');
+		expect(id?.trim()).not.toBe('');
+		expect(id).not.toBe(cache(production)?.id);
+		expect(cache(previews)?.id).toBe(id);
+	});
+
+	it('the production KV id is in PROD_VALUES, so the previews check covers it', () => {
+		expect(PROD_CACHE_ID).not.toBe('');
+		expect(PROD_VALUES).toContain(PROD_CACHE_ID);
 	});
 });
