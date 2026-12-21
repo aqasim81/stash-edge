@@ -59,10 +59,10 @@ threshold, so in a real run every metric is present; a missing one means the scr
 
 ## Slices
 
-- [ ] 1. Tests (test-writer): update the header comment and the "missing counts and rates" test, add the
+- [x] 1. Tests (test-writer): update the header comment and the "missing counts and rates" test, add the
       fail-on-no-data tests (each starts from the healthy summary and removes or zeroes one metric, including one
       with `http_reqs{name:links}` missing) and the cell-count describe. Commit while the new tests fail.
-- [ ] 2. `load/lib.js` `readRow`: `hasData` as in the design; doc comment says missing data or 0 requests fails and
+- [x] 2. `load/lib.js` `readRow`: `hasData` as in the design; doc comment says missing data or 0 requests fails and
       `limited` stays optional (missing = 0). Cell-count tests green with it (no code change expected). Checks and
       tests green. Decisions log line for the pull request: "a load report row with no data fails (#52)".
 
@@ -85,6 +85,10 @@ None: no remote resources, nothing to run by hand.
   missing `limited` too; easy to add later, but it widens the issue's scope.
 - **Missing values still display as `0` / `0.00%`, not "n/a".** Why: the result column says "fail", and the row
   format and existing tests stay. Alternative: "n/a" cells like the p95.
+- **Build: an extra control test for a missing `limited`.** The test-writer added "a missing limited metric stays 0"
+  (healthy summary without `limited` passes both rows) to pin the first auto-decision. Alternative: leave it untested.
+- **Build: decisions log line for the pull request** (PROGRESS.md is not edited in this run): "a load report row with
+  no data fails (#52)".
 - **No docs-researcher run.** Why: no Cloudflare product is touched (rule 2). Alternative: run it anyway; nothing to
   look up.
 
