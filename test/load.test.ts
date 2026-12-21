@@ -14,8 +14,9 @@
  * - `readReport(data)` -> Markdown rows, one per endpoint (`links`, `search`), from the k6 summary keys
  *   `http_reqs{name:<n>}` (`values.count`), `http_req_duration{name:<n>}` (`values['p(95)']`),
  *   `http_req_failed{name:<n>}` (`values.rate`), `server_errors{name:<n>}` (`values.count`), with a result column:
- *   `links` passes when p95 < 300 and 5xx = 0, `search` when 5xx = 0. Missing count/rate = 0; missing p95 = "n/a"
- *   (then `links` fails).
+ *   `links` passes when p95 < 300 and 5xx = 0, `search` when 5xx = 0. Missing data (0 requests, or a missing
+ *   `http_reqs`, `http_req_failed` or `server_errors` metric) makes the row fail (#52); missing values still display
+ *   as 0 / 0.00%; a missing `limited` stays 0. Missing p95 = "n/a" (then `links` fails).
  * - `saveCounts(data)` -> `{ accepted, limited, other, serverErrors: number; firstLimitedAt: number | null }` from the
  *   counters `accepted`, `limited`, `other`, `server_errors` (`values.count`, missing = 0) and the Trend
  *   `first_limited_at` (`values.min`, missing = `null`).
@@ -87,6 +88,19 @@ function readSummary(
 	search = { count: 3000, p95: 120, rate: 0, serverErrors: 0 },
 ): Summary {
 	return { metrics: { ...endpointMetrics('links', links), ...endpointMetrics('search', search) } };
+}
+
+/** A healthy `read.js` summary: both endpoints with traffic, fast, no errors (no `limited` metric). */
+function healthyRead(): Summary {
+	return readSummary({ count: 3000, p95: 250, rate: 0, serverErrors: 0 });
+}
+
+/** The summary without one metric key, so a test shows that this one missing metric fails the row. */
+function withoutMetric(data: Summary, key: string): Summary {
+	expect(data.metrics[key]).toBeDefined();
+	const metrics = { ...data.metrics };
+	delete metrics[key];
+	return { metrics };
 }
 
 /** The Markdown table row for an endpoint: the `|` line naming it (and not the other endpoint). */
@@ -265,11 +279,48 @@ describe('readReport: p95, error rate and 5xx against the targets', () => {
 		expect(fails(links)).toBe(true);
 	});
 
-	it('missing counts and rates count as 0 and do not throw', () => {
+	it('missing counts and rates make the row fail and do not throw', () => {
 		const data: Summary = { metrics: { 'http_req_duration{name:links}': { values: { 'p(95)': 250 } } } };
 		const report = readReport(data);
-		expect(passes(row(report, 'links'))).toBe(true);
+		expect(fails(row(report, 'links'))).toBe(true);
 		expect(row(report, 'search')).not.toBe('');
+	});
+
+	it('links fails with 0 requests', () => {
+		const links = row(readReport(readSummary({ count: 0, p95: 250, rate: 0, serverErrors: 0 })), 'links');
+		expect(links).not.toBe('');
+		expect(fails(links)).toBe(true);
+	});
+
+	it('links fails without http_req_failed (rest healthy), still shown as 0.00%', () => {
+		const links = row(readReport(withoutMetric(healthyRead(), 'http_req_failed{name:links}')), 'links');
+		expect(links).toMatch(/0\.00%/);
+		expect(fails(links)).toBe(true);
+	});
+
+	it('links fails without server_errors (rest healthy)', () => {
+		const links = row(readReport(withoutMetric(healthyRead(), 'server_errors{name:links}')), 'links');
+		expect(fails(links)).toBe(true);
+	});
+
+	it('search fails with 0 requests; links still passes', () => {
+		const report = readReport(
+			readSummary({ count: 3000, p95: 250, rate: 0, serverErrors: 0 }, { count: 0, p95: 120, rate: 0, serverErrors: 0 }),
+		);
+		expect(fails(row(report, 'search'))).toBe(true);
+		expect(passes(row(report, 'links'))).toBe(true);
+	});
+
+	it('links fails without http_reqs (rest healthy), still shown as 0 requests', () => {
+		const links = row(readReport(withoutMetric(healthyRead(), 'http_reqs{name:links}')), 'links');
+		expect(links).toMatch(/\|\s*0\s*\|/);
+		expect(fails(links)).toBe(true);
+	});
+
+	it('a missing limited metric stays 0: the healthy summary (no limited) passes on both rows', () => {
+		const report = readReport(healthyRead());
+		expect(passes(row(report, 'links'))).toBe(true);
+		expect(passes(row(report, 'search'))).toBe(true);
 	});
 });
 
@@ -468,5 +519,84 @@ describe('docs/load-report.md: p95 latency and error rate against the targets', 
 
 	it('has a Notes section', () => {
 		expect(loadReport).toMatch(/^#+\s*Notes/m);
+	});
+});
+
+/**
+ * The number of cells in a Markdown table line: trim, drop the leading and trailing `|`, split on `|`. No cell in the
+ * load report tables contains a `|`, so a plain split is exact.
+ */
+function cellCount(line: string): number {
+	return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').length;
+}
+
+/** The first cell of a Markdown table line, trimmed. */
+function firstCell(line: string): string {
+	return line.trim().replace(/^\|/, '').split('|')[0].trim();
+}
+
+/** The header line in `markdown` of the table whose first cell is `first` (`Endpoint` or `Accepted`). */
+function tableHeader(markdown: string, first: string): string {
+	const line = markdown.split('\n').find((l) => l.trim().startsWith('|') && firstCell(l) === first);
+	if (!line) throw new Error(`no table header starting with ${first} in docs/load-report.md`);
+	return line;
+}
+
+/** The data rows of that table: the `|` lines after the header and its `---` separator, up to the first other line. */
+function tableRows(markdown: string, first: string): string[] {
+	const lines = markdown.split('\n');
+	const start = lines.indexOf(tableHeader(markdown, first)) + 2;
+	const rows: string[] = [];
+	for (const line of lines.slice(start)) {
+		if (!line.trim().startsWith('|')) break;
+		rows.push(line);
+	}
+	return rows;
+}
+
+/** The non-empty lines of a report string. */
+function reportLines(report: string): string[] {
+	return report.split('\n').filter((l) => l.trim() !== '');
+}
+
+describe('report rows match docs/load-report.md', () => {
+	const readColumns = cellCount(tableHeader(loadReport, 'Endpoint'));
+	const saveColumns = cellCount(tableHeader(loadReport, 'Accepted'));
+
+	it('the doc has 8 read.js columns and 6 save.js columns', () => {
+		expect(readColumns).toBe(8);
+		expect(saveColumns).toBe(6);
+	});
+
+	it('every readReport line (healthy summary) has the Endpoint header cell count', () => {
+		const lines = reportLines(readReport(healthyRead()));
+		expect(lines).toHaveLength(2);
+		for (const line of lines) expect(cellCount(line)).toBe(readColumns);
+	});
+
+	it('every readReport line (empty summary) has the Endpoint header cell count', () => {
+		const lines = reportLines(readReport({ metrics: {} }));
+		expect(lines).toHaveLength(2);
+		for (const line of lines) expect(cellCount(line)).toBe(readColumns);
+	});
+
+	it('the saveReport row (passing summary) has the Accepted header cell count', () => {
+		const data = saveSummary({ accepted: 20, limited: 20, other: 0, serverErrors: 0, firstLimitedAt: 21 });
+		const lines = reportLines(saveReport(data));
+		expect(lines).toHaveLength(1);
+		expect(cellCount(lines[0])).toBe(saveColumns);
+	});
+
+	it('the saveReport row (empty summary) has the Accepted header cell count', () => {
+		const lines = reportLines(saveReport({ metrics: {} }));
+		expect(lines).toHaveLength(1);
+		expect(cellCount(lines[0])).toBe(saveColumns);
+	});
+
+	it.each(['Endpoint', 'Accepted'])('the doc’s own rows under the %s header have its cell count', (first) => {
+		const columns = cellCount(tableHeader(loadReport, first));
+		const rows = tableRows(loadReport, first);
+		expect(rows.length).toBeGreaterThan(0);
+		for (const line of rows) expect(cellCount(line)).toBe(columns);
 	});
 });
