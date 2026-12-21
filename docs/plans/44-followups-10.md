@@ -53,8 +53,8 @@ other tests and checks it stays green.
 
 ## Slices
 
-- [ ] 1. test-writer: `test/stats-panel.test.ts` as in the table; `npm test -- --run` green.
-- [ ] 2. PROGRESS.md decisions log: add the "No stats panel on the page (fu10, #44)" line after the `/api/stats` lines
+- [x] 1. test-writer: `test/stats-panel.test.ts` as in the table; `npm test -- --run` green.
+- [x] 2. PROGRESS.md decisions log: add the "No stats panel on the page (fu10, #44)" line after the `/api/stats` lines
       of #10, and add `stats_not_configured` to the SQL-exception line. `npm run check` green.
 
 ## Commands for Ahmad
@@ -81,6 +81,9 @@ None. No remote resource, secret or deploy step.
    the test lists the page files by name. Why: keeps the plan to the issue's wording; the build may still use the
    glob form if it type-checks in the Workers pool. Alternative: pin both decisions-log lines in
    `test/delivery-progress.test.ts`, as earlier follow-ups did.
+3. **Named file list, not `import.meta.glob` (build).** What: `test/stats-panel.test.ts` imports the eight page files
+   by name. Why: the test tsconfig has no `vite/client` types, so `import.meta.glob` does not type-check without a new
+   declaration. Alternative: add the types and use the glob, so a new page script is covered automatically.
 
 ## Review notes
 

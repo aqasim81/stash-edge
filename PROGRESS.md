@@ -328,8 +328,12 @@ Write one line per decision: what, why, what the alternative was. These are the 
   work on `workers.dev`).
 - Exception to "bound SQL parameters only" for `/api/stats` (#10): the Analytics Engine SQL API takes the query as
   plain text with no bound parameters, and the table name is never a parameter in any SQL. Only the `METRICS_DATASET`
-  var goes into the text, after a `^[a-z0-9_]+$` check (else 503); nothing from the request does. Alternative: a
-  fixed allow-list of dataset names (a second place to edit per environment).
+  var goes into the text, after a `^[a-z0-9_]+$` check (else 503 `stats_not_configured`); nothing from the request
+  does. Alternative: a fixed allow-list of dataset names (a second place to edit per environment).
+- No stats panel on the page (fu10, #44): every page load would be one uncached Analytics Engine read query (10,000 a
+  day on Free) and one call with Ahmad's token, against `STATS_LIMITER` 10 a minute per IP, and the numbers are not
+  live; `/api/stats` stays an operations endpoint (demo step 4e, `curl`). `test/stats-panel.test.ts` pins it.
+  Alternative: a small panel that loads the stats on a button press.
 
 - On a pull request preview the live feed stays `queued`-only, documented (fu8, #38): Workers Previews cannot be reached
   from another Worker, so the staging Workflow notifies only staging's own `StashAgent`. Alternatives: an HTTP callback
