@@ -75,6 +75,29 @@ export function fakeLimiter(allow: boolean | 'throw' = true): FakeLimiter {
 	return { limiter: { limit }, limit };
 }
 
+/** A fake Analytics Engine dataset (#10) and its `writeDataPoint` mock. */
+export type FakeMetrics = {
+	dataset: AnalyticsEngineDataset;
+	writeDataPoint: Mock<(point?: AnalyticsEngineDataPoint) => void>;
+};
+
+/**
+ * A fake Analytics Engine dataset (#10): `writeDataPoint` records each point, or throws `throws` on every call. The
+ * real local binding throws writes away, so tests that check a write use this fake.
+ */
+export function fakeMetrics(throws?: Error): FakeMetrics {
+	const writeDataPoint: FakeMetrics['writeDataPoint'] = vi.fn(() => {
+		if (throws) throw throws;
+	});
+	const dataset: AnalyticsEngineDataset = { writeDataPoint };
+	return { dataset, writeDataPoint };
+}
+
+/** A data point of a link that failed before any Workflow ran (#10): all times 0. */
+export function failedPoint(linkId: string, reason: string, source: 'save' | 'queue'): AnalyticsEngineDataPoint {
+	return { indexes: ['link'], blobs: ['failed', reason, linkId, source], doubles: [0, 0, 0, 0, 0, 0, 0] };
+}
+
 /** Builds a test env whose rate limiter refuses every call. */
 export function makeRefusingTestEnv(): TestEnv {
 	return makeTestEnv(false);

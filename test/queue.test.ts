@@ -1,10 +1,20 @@
-import { createExecutionContext, createMessageBatch, getQueueResult, introspectWorkflow, type QueueResult } from 'cloudflare:test';
+import {
+	createExecutionContext,
+	createMessageBatch,
+	getQueueResult,
+	introspectWorkflow,
+	waitOnExecutionContext,
+	type QueueResult,
+} from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LinkMessage } from '../src/process-link';
 import {
 	allLoggedLines,
 	expectOnlySiteverify,
+	failedPoint,
+	fakeMetrics,
+	type FakeMetrics,
 	getLink,
 	handler,
 	insertLink,
@@ -361,5 +371,106 @@ describe('queue consumer: last delivery (dead letter)', () => {
 		expect(markErrors.length).toBeGreaterThan(0);
 		expect(markErrors[0].linkId).toBe(messages[0].linkId);
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
+/** Runs the queue handler with a real ExecutionContext whose `waitUntil` is spied on, and waits for its background work. */
+async function runQueueWithCtx(batch: MessageBatch<LinkMessage>, testEnv: Env) {
+	const ctx = createExecutionContext();
+	const waitUntil = vi.spyOn(ctx, 'waitUntil');
+	await handler.queue(batch, testEnv, ctx);
+	await waitOnExecutionContext(ctx);
+	return { result: await getQueueResult(batch, ctx), waitUntil };
+}
+
+/** A test env with the given fake Workflow and a fake `METRICS` dataset (#10). */
+function envWithMetrics(binding: Env['PROCESS_LINK'], metrics: FakeMetrics): Env {
+	// Cast: METRICS is added to `Env` by `wrangler types` once the binding exists (#10).
+	return { ...envWith(binding), METRICS: metrics.dataset } as unknown as Env;
+}
+
+describe('queue consumer: a link that fails on its last delivery writes one data point (#10)', () => {
+	it('writes one point failed / delivery_failed / the link id / queue, all times 0, through ctx.waitUntil; none for the acked message', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair('metrics-dlq-last');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+		const metrics = fakeMetrics();
+
+		const { result, waitUntil } = await runQueueWithCtx(
+			makeBatch(messages, 'metrics-dlq-last', LAST_DELIVERY),
+			envWithMetrics(fake.binding, metrics),
+		);
+
+		expect(result.retryMessages).toEqual([{ msgId: 'metrics-dlq-last-0' }]);
+		expect(waitUntil).toHaveBeenCalled();
+		expect(metrics.writeDataPoint).toHaveBeenCalledTimes(1);
+		expect(metrics.writeDataPoint).toHaveBeenCalledWith(failedPoint(messages[0].linkId, 'delivery_failed', 'queue'));
+	});
+
+	it('writes one point per queued row when createBatch throws on the last delivery', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair('metrics-dlq-thrown');
+		const fake = fakeWorkflow(new Error('workflows unavailable'));
+		const metrics = fakeMetrics();
+
+		await runQueueWithCtx(makeBatch(messages, 'metrics-dlq-thrown', LAST_DELIVERY), envWithMetrics(fake.binding, metrics));
+
+		expect(metrics.writeDataPoint).toHaveBeenCalledTimes(2);
+		for (const m of messages) expect(metrics.writeDataPoint).toHaveBeenCalledWith(failedPoint(m.linkId, 'delivery_failed', 'queue'));
+	});
+
+	it('writes no point on an earlier delivery (attempts 3)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair('metrics-dlq-early');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+		const metrics = fakeMetrics();
+
+		await runQueueWithCtx(makeBatch(messages, 'metrics-dlq-early', LAST_DELIVERY - 1), envWithMetrics(fake.binding, metrics));
+
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it.each(['processing', 'done'] as const)('writes no point for a row a Workflow already moved to %s', async (status) => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const messages = await insertQueuedPair(`metrics-dlq-${status}`);
+		await setLinkStatus(messages[0].linkId, status);
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+		const metrics = fakeMetrics();
+
+		await runQueueWithCtx(makeBatch(messages, `metrics-dlq-${status}`, LAST_DELIVERY), envWithMetrics(fake.binding, metrics));
+
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it('writes no point for a successful start (the Workflow records its own)', async () => {
+		mockSiteverify(true);
+		const fake = fakeWorkflow({ created: [], errors: [] });
+		const metrics = fakeMetrics();
+
+		const { result } = await runQueueWithCtx(makeBatch(twoMessages, 'metrics-ok', LAST_DELIVERY), envWithMetrics(fake.binding, metrics));
+
+		expect(result.explicitAcks).toEqual(['metrics-ok-0', 'metrics-ok-1']);
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it('still retries the message and logs metrics_failed when writeDataPoint throws', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const messages = await insertQueuedPair('metrics-dlq-throws');
+		const fake = fakeWorkflow(oddCodeFor(messages[0].linkId));
+		const metrics = fakeMetrics(new Error('analytics engine unavailable'));
+
+		const { result } = await runQueueWithCtx(
+			makeBatch(messages, 'metrics-dlq-throws', LAST_DELIVERY),
+			envWithMetrics(fake.binding, metrics),
+		);
+
+		expect(result.retryMessages).toEqual([{ msgId: 'metrics-dlq-throws-0' }]);
+		expect((await getLink(messages[0].linkId))?.status).toBe('failed');
+		expect(allLoggedLines(spies).some((line) => line.event === 'metrics_failed')).toBe(true);
 	});
 });

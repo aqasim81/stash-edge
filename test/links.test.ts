@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { SITEVERIFY_TIMEOUT_MS } from '../src/turnstile';
 import {
 	IncomingRequest,
@@ -17,6 +17,8 @@ import {
 	consoleText,
 	countLinks,
 	expectOnlySiteverify,
+	failedPoint,
+	fakeMetrics,
 	handler,
 	loggedEvents,
 	makeRefusingTestEnv,
@@ -634,5 +636,99 @@ describe('POST /api/links: re-saving a link stuck in queued (#41)', () => {
 		expect(await findByUrl(url)).toEqual(before);
 		expect(t.send).not.toHaveBeenCalled();
 		expect(t.index.deleteByIds).not.toHaveBeenCalled();
+	});
+});
+
+/** Sends `POST /api/links` with a real ExecutionContext whose `waitUntil` is spied on, and waits for its background work. */
+async function postLinkWithCtx(
+	testEnv: Env,
+	url: string,
+): Promise<{ res: Response; waitUntil: MockInstance<ExecutionContext['waitUntil']> }> {
+	const ctx = createExecutionContext();
+	const waitUntil = vi.spyOn(ctx, 'waitUntil');
+	const request = new IncomingRequest('https://stash.test/api/links', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.1' },
+		body: JSON.stringify({ url, token: 'ok' }),
+	});
+	const res = await handler.fetch(request, testEnv, ctx);
+	await waitOnExecutionContext(ctx);
+	return { res, waitUntil };
+}
+
+describe('POST /api/links: a link that fails before any Workflow writes one data point (#10)', () => {
+	it('writes one point failed / queue_send_failed / the link id / save, all times 0, through ctx.waitUntil when the queue send fails', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const metrics = fakeMetrics();
+		// Cast: METRICS is added to `Env` by `wrangler types` once the binding exists (#10).
+		const testEnv = { ...t.env, METRICS: metrics.dataset } as unknown as Env;
+
+		const { res, waitUntil } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-queue-send-fails');
+
+		expect(res.status).toBe(201);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link.status).toBe('failed');
+		expect(waitUntil).toHaveBeenCalled();
+		expect(metrics.writeDataPoint).toHaveBeenCalledTimes(1);
+		expect(metrics.writeDataPoint).toHaveBeenCalledWith(failedPoint(link.id, 'queue_send_failed', 'save'));
+	});
+
+	it('writes no point for a successful save', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const metrics = fakeMetrics();
+		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset } as unknown as Env;
+
+		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-save-ok');
+
+		expect(res.status).toBe(201);
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it('writes no point for an existing done link saved again', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const metrics = fakeMetrics();
+		const testEnv = { ...makeTestEnv().env, METRICS: metrics.dataset } as unknown as Env;
+		const url = 'https://example.com/metrics-done-again';
+		await insertLink('metrics-done-again-1', url, '2020-01-01T00:00:00.000Z');
+		await env.DB.prepare("UPDATE links SET status = 'done' WHERE id = ?").bind('metrics-done-again-1').run();
+
+		const { res } = await postLinkWithCtx(testEnv, url);
+
+		expect(res.status).toBe(200);
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it('writes no point when the queue send fails and marking the row failed fails too (the row did not change)', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const metrics = fakeMetrics();
+		const testEnv = { ...t.env, DB: updateFailingDb(), METRICS: metrics.dataset } as unknown as Env;
+
+		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-mark-failed-error');
+
+		expect(res.status).toBe(201);
+		expect(metrics.writeDataPoint).not.toHaveBeenCalled();
+	});
+
+	it('still answers 201 and logs metrics_failed when writeDataPoint throws', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		t.send.mockRejectedValueOnce(new Error('queue down'));
+		const metrics = fakeMetrics(new Error('analytics engine unavailable'));
+		const testEnv = { ...t.env, METRICS: metrics.dataset } as unknown as Env;
+
+		const { res } = await postLinkWithCtx(testEnv, 'https://example.com/metrics-write-throws');
+
+		expect(res.status).toBe(201);
+		expect((await res.json<{ link: Link }>()).link.status).toBe('failed');
+		expect(allLoggedLines(spies).some((line) => line.event === 'metrics_failed')).toBe(true);
 	});
 });
