@@ -339,10 +339,10 @@ test_paths() {
     local re path
     re="$(sed -n "s/^ALLOWED_PATHS_RE='\\(.*\\)'$/\\1/p" "$SCRIPT_DIR/run_issue.sh")"
     [[ -n "$re" ]] || { bad "paths: ALLOWED_PATHS_RE not found"; return; }
-    for path in src/a.ts test/a.test.ts eval/summary.eval.ts eval/wrangler.jsonc docs/eval-report.md package.json; do
+    for path in src/a.ts test/a.test.ts eval/summary.eval.ts eval/wrangler.jsonc load/read.js load/lib.js docs/load-report.md package.json; do
         if grep -Eq "$re" <<<"$path"; then ok "paths allow $path"; else bad "paths: $path should be allowed"; fi
     done
-    for path in .gitignore .github/workflows/ci.yml scripts/auto/guard.mjs .claude/settings.json evaluation/x.ts; do
+    for path in .gitignore .github/workflows/ci.yml scripts/auto/guard.mjs .claude/settings.json evaluation/x.ts loads/x.js load.js; do
         if grep -Eq "$re" <<<"$path"; then bad "paths: $path should be refused"; else ok "paths refuse $path"; fi
     done
 }
