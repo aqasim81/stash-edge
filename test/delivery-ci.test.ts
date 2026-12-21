@@ -283,6 +283,10 @@ describe('docs/ci/ci.yml: preview-cleanup treats "preview not found" as done (#2
 		'Authentication error [code: 10000]',
 		'A request to the Cloudflare API failed. Internal Server Error',
 		'fetch failed',
+		'Could not find a wrangler.json, wrangler.jsonc, or wrangler.toml file',
+		'A request to the Cloudflare API (/accounts/abc/workers/scripts/stash-edge-staging/previews/pr-42) failed. Not Found [code: 10007]',
+		'✘ [ERROR] Worker "stash-edge-staging" not found',
+		'No environment found in configuration with name "staging"',
 	];
 
 	it('the delete step has a grep -qiE not-found pattern that matches the not-found wordings', () => {

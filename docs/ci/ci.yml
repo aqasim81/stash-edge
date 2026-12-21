@@ -179,11 +179,12 @@ jobs:
       - run: npm ci
       - name: Delete the preview of this pull request
         # A pull request closed before its preview run was approved or finished has no preview, and a preview can be
-        # gone already (Cloudflare drops the oldest at the limit). "Not found" counts as done; other errors fail.
+        # gone already (Cloudflare drops the oldest at the limit). Only "preview ... not found" counts as done; any
+        # other error fails, also a missing Worker, config or environment (the preview may still exist elsewhere).
         run: |
           if out=$(npx wrangler preview delete --env staging --name pr-${{ github.event.pull_request.number }} --skip-confirmation 2>&1); then
             echo "$out"
-          elif grep -qiE 'not found|does not exist|could not find|no preview' <<<"$out"; then
+          elif grep -qiE 'preview[^/]*(not found|does not exist)|could not find preview' <<<"$out"; then
             echo "$out"
             echo "::notice title=No preview::pr-${{ github.event.pull_request.number }} had no preview; nothing to delete"
           else

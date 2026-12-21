@@ -69,7 +69,7 @@ From the docs-researcher, 2026-12-21.
         run: |
           if out=$(npx wrangler preview delete --env staging --name pr-${{ github.event.pull_request.number }} --skip-confirmation 2>&1); then
             echo "$out"
-          elif grep -qiE 'not found|does not exist|could not find|no preview' <<<"$out"; then
+          elif grep -qiE 'preview[^/]*(not found|does not exist)|could not find preview' <<<"$out"; then
             echo "$out"
             echo "::notice title=No preview::pr-${{ github.event.pull_request.number }} had no preview; nothing to delete"
           else
@@ -149,8 +149,9 @@ fail until slice 2.
 
 - The not-found text of `wrangler preview delete` is not documented. If Wrangler words it differently, the cleanup
   stays red as today (fails safe), and slice 4 shows the real text.
-- The pattern is broad: a "Worker ... not found" (for example `stash-edge-staging` not deployed yet) would also count
-  as done. Then there is no preview to delete either, so nothing is left behind.
+- The pattern is anchored to the preview (code review of the pull request): a "Worker ... not found", a missing
+  config or environment and an API 404 (`Not Found [code: 10007]`) stay red, because the preview may still exist under
+  another Worker name. If Wrangler words "preview not found" without the word "preview", slice 4 shows it.
 - The reset is by hand and needs Ahmad's Cloudflare login on his machine (`wrangler` remote commands are his, rule 8).
   It drops staging data, which is disposable (decision of #3).
 - Concurrent migrations from `preview` and `deploy-staging` are not prevented, only documented (re-run the failed run,
