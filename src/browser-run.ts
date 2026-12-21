@@ -51,15 +51,39 @@ export async function takeScreenshot(browser: BrowserRun, bucket: R2Bucket, link
 	return key;
 }
 
+/** A page's title and excerpt, and the URL that served it after any redirects (checked). */
+export type PageRead = PageText & { finalUrl: string };
+
 /** The JSON a successful `markdown` quick action returns (`meta` may be missing). */
-type MarkdownReply = { success?: boolean; result?: unknown; meta?: { status?: number; title?: string; finalUrl?: string } };
+type MarkdownReply = {
+	success?: boolean;
+	result?: unknown;
+	meta?: { status?: number; title?: string; finalUrl?: unknown; redirectChain?: unknown };
+};
 
 /**
- * Reads the page as Markdown with Browser Run, saves the full Markdown at `pages/<id>.md` and returns its title and
- * excerpt. A site answer of 4xx throws NonRetryableError `HTTP <status>`, 5xx a plain Error (the step retries).
- * A reply Browser Run could not make throws an error whose message starts with `browser_run_`, so the fallback runs.
+ * The hop URLs of `meta.redirectChain` (a hop without `url` is skipped); a chain or hop of another shape throws
+ * NonRetryableError `browser_run_bad_reply`, so the fallback runs.
  */
-export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: string, url: string): Promise<PageText> {
+function redirectHops(redirectChain: unknown): string[] {
+	if (redirectChain === undefined) return [];
+	if (!Array.isArray(redirectChain)) throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+	return redirectChain.flatMap((hop: unknown) => {
+		if (typeof hop !== 'object' || hop === null) throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+		const hopUrl = (hop as { url?: unknown }).url;
+		if (hopUrl === undefined) return [];
+		if (typeof hopUrl !== 'string') throw new NonRetryableError('browser_run_bad_reply: bad redirectChain');
+		return [hopUrl];
+	});
+}
+
+/**
+ * Reads the page as Markdown with Browser Run, saves the full Markdown at `pages/<id>.md` and returns its title,
+ * excerpt and final URL. A site answer of 4xx throws NonRetryableError `HTTP <status>`, 5xx a plain Error (the step
+ * retries). A reply Browser Run could not make, or one without `meta.finalUrl`, throws an error whose message starts
+ * with `browser_run_`, so the fallback runs. A final URL or redirect hop on a blocked host throws `blocked_address`.
+ */
+export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: string, url: string): Promise<PageRead> {
 	assertFetchable(new URL(url));
 	const res = await callBrowserRun(() => browser.quickAction('markdown', { url, gotoOptions: GOTO_OPTIONS }));
 	if (!res.ok) throw await browserRunError(res);
@@ -69,11 +93,14 @@ export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: st
 	if (reply.success === false) throw new NonRetryableError('browser_run_bad_reply: success false');
 	if (typeof reply.result !== 'string') throw new NonRetryableError('browser_run_bad_reply: no result');
 
-	// The browser follows redirects itself; refuse a page that ended on a blocked host (the local Chrome of `wrangler
-	// dev` can reach localhost). The screenshot reply has no final URL; its image is served only for a `done` link.
-	if (reply.meta?.finalUrl) assertFetchable(parseFinalUrl(reply.meta.finalUrl));
+	// The browser follows redirects itself; refuse a page that went through or ended on a blocked host (the local
+	// Chrome of `wrangler dev` can reach localhost). The screenshot then opens this final URL again; any new redirect
+	// it follows there is not checked (the screenshot reply has no `meta`).
+	const { finalUrl, redirectChain, status, title } = reply.meta ?? {};
+	if (typeof finalUrl !== 'string' || !finalUrl) throw new NonRetryableError('browser_run_bad_reply: no finalUrl');
+	for (const hopUrl of redirectHops(redirectChain)) assertFetchable(parseReplyUrl(hopUrl));
+	assertFetchable(parseReplyUrl(finalUrl));
 
-	const status = reply.meta?.status;
 	if (typeof status === 'number' && status >= 400) {
 		if (status < 500) throw new NonRetryableError(`HTTP ${status}`);
 		throw new Error(`HTTP ${status}`);
@@ -81,7 +108,7 @@ export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: st
 
 	await savePage(bucket, linkId, reply.result);
 	log('info', 'page_saved', { linkId, chars: reply.result.length });
-	return pageText(reply.result, reply.meta?.title);
+	return { ...pageText(reply.result, title), finalUrl };
 }
 
 /**
@@ -96,12 +123,12 @@ async function callBrowserRun(run: () => Promise<Response>): Promise<Response> {
 	}
 }
 
-/** Parses the reply's final URL; a malformed one throws NonRetryableError `browser_run_bad_reply`, so the fallback runs. */
-function parseFinalUrl(finalUrl: string): URL {
+/** Parses a URL from the reply's `meta`; a malformed one throws NonRetryableError `browser_run_bad_reply`, so the fallback runs. */
+function parseReplyUrl(url: string): URL {
 	try {
-		return new URL(finalUrl);
+		return new URL(url);
 	} catch {
-		throw new NonRetryableError('browser_run_bad_reply: bad finalUrl');
+		throw new NonRetryableError('browser_run_bad_reply: bad url in meta');
 	}
 }
 

@@ -24,8 +24,8 @@ describe('readBotToken() (save form)', () => {
 	])('gives ok: false and the bot-check message when %s', (_name, ts) => {
 		const result = readBotToken(ts);
 
-		expect(result.ok).toBe(false);
-		expect(result.message).toBe(BOT_CHECK_NOT_LOADED);
+		expect(result).toEqual({ ok: false, message: BOT_CHECK_NOT_LOADED });
+		if (result.ok) throw new Error('expected ok: false');
 		expect(result.message).not.toBe('Could not reach the server.');
 	});
 

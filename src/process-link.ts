@@ -1,10 +1,24 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepConfig } from 'cloudflare:workers';
-import { readPage, takeScreenshot, type PageText } from './browser-run';
+import { readPage, takeScreenshot, type PageRead, type PageText } from './browser-run';
+import { removeLinkObjects } from './link-objects';
 import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
+import { assertPublicHost } from './resolve-host';
 
-/** The queue message and Workflow params for one saved link. */
+/** The queue message for one saved link. */
 export type LinkMessage = { linkId: string; url: string };
+
+/** The Workflow params: the queue message and the link's position in its batch (`slot`, for Browser Run pacing). */
+export type LinkParams = LinkMessage & { slot?: number };
+
+/**
+ * Seconds between the start of two links of one batch: each link makes two quick actions 10 s apart, and the Workers
+ * Free plan allows 1 quick action per 10 s.
+ */
+export const BROWSER_SLOT_SECONDS = 30;
+
+/** The pause between a link's two Browser Run quick actions (Workers Free plan: 1 quick action per 10 s). */
+export const BROWSER_PACE = '10 seconds';
 
 /** Browser Run steps: retries that wait out the Free plan's limit of 1 quick action per 10 s. */
 const BROWSER_STEP: WorkflowStepConfig = {
@@ -12,11 +26,17 @@ const BROWSER_STEP: WorkflowStepConfig = {
 	timeout: '2 minutes',
 };
 
+/** DoH address checks before Browser Run. */
+const DNS_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '15 seconds' };
+
 /** Fallback step that fetches the page from the site. */
 const FETCH_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
 /** Fallback step that converts the HTML with Workers AI. */
 const CONVERT_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '10 seconds', backoff: 'exponential' }, timeout: '1 minute' };
+
+/** Step that removes a failed link's R2 objects. */
+const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
 /**
  * A step error from Browser Run itself (`browser_run_...`). A step error can reach the Workflow with its class name
@@ -24,23 +44,38 @@ const CONVERT_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '10 secon
  */
 const BROWSER_RUN_FAILED = /^(?:\w+: )?browser_run_/;
 
+/** Step body of the address checks: throws unless every address of the host is public, and returns the host. */
+async function checkHost(host: string): Promise<string> {
+	await assertPublicHost(host);
+	return host;
+}
+
 /**
- * Workflow that processes one saved link: screenshot and page Markdown (Browser Run, saved to R2), then marks the
- * row `done` with its title and screenshot key, or `failed`. One outside service per step; every step can repeat.
+ * Workflow that processes one saved link: checks the address, reads the page Markdown (Browser Run, or the fallback),
+ * checks the final address, takes a screenshot of the final URL (saved to R2), then marks the row `done` with its
+ * title and screenshot key, or `failed` and removes its R2 objects. One outside service per step; every step can
+ * repeat. Browser Run calls are paced for the Free plan's rate limit.
  */
-export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
-	/** Runs the steps; any failure is caught and recorded, so the instance always ends `complete`. */
-	async run(event: WorkflowEvent<LinkMessage>, step: WorkflowStep): Promise<void> {
-		const { linkId, url } = event.payload;
+export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
+	/** Runs the steps; any failure is caught and recorded, so the instance ends `complete` unless `mark failed` fails. */
+	async run(event: WorkflowEvent<LinkParams>, step: WorkflowStep): Promise<void> {
+		const { linkId, url, slot = 0 } = event.payload;
 		try {
 			await step.do('mark processing', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'processing' WHERE id = ?").bind(linkId).run();
 			});
 
-			const screenshotKey = await step.do('screenshot', BROWSER_STEP, () =>
-				takeScreenshot(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url),
-			);
+			if (slot > 0) await step.sleep('wait for browser slot', slot * BROWSER_SLOT_SECONDS * 1000);
+			const host = new URL(url).hostname;
+			await step.do('check address', DNS_STEP, () => checkHost(host));
 			const page = await this.readPageText(step, linkId, url);
+			const finalHost = new URL(page.finalUrl).hostname;
+			if (finalHost !== host) await step.do('check final address', DNS_STEP, () => checkHost(finalHost));
+
+			await step.sleep('pace browser run', BROWSER_PACE);
+			const screenshotKey = await step.do('screenshot', BROWSER_STEP, () =>
+				takeScreenshot(this.env.BROWSER, this.env.SCREENSHOTS, linkId, page.finalUrl),
+			);
 
 			await step.do('mark done', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ?, screenshot_key = ? WHERE id = ?")
@@ -49,7 +84,16 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
 				log('info', 'link_done', { linkId });
 			});
 		} catch (e) {
-			const error = (e as Error).message;
+			await this.markFailed(step, linkId, (e as Error).message);
+		}
+	}
+
+	/**
+	 * Marks the link `failed` with the error, then removes its R2 objects, also when marking failed threw; a removal
+	 * that still fails is only logged.
+	 */
+	private async markFailed(step: WorkflowStep, linkId: string, error: string): Promise<void> {
+		try {
 			await step.do(
 				'mark failed',
 				{ retries: { limit: 5, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' },
@@ -58,24 +102,39 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkMessage> {
 					log('warn', 'link_failed', { linkId, error });
 				},
 			);
+		} finally {
+			try {
+				await step.do('remove objects', REMOVE_STEP, () => removeLinkObjects(this.env.SCREENSHOTS, linkId));
+			} catch (e) {
+				log('warn', 'objects_not_removed', { linkId, error: (e as Error).message });
+			}
 		}
 	}
 
 	/**
 	 * Reads the page with Browser Run. When Browser Run itself failed (message `browser_run_...`), the fallback fetches
 	 * the HTML and converts it with Workers AI; any other failure (a 4xx from the site, a blocked address) is thrown.
+	 * Returns the title, excerpt and the page's final URL. A step result cached by the version before #29 (no
+	 * `finalUrl`; a plain HTML key) is still accepted on replay, with the first URL as the final URL.
 	 */
-	private async readPageText(step: WorkflowStep, linkId: string, url: string): Promise<PageText> {
+	private async readPageText(step: WorkflowStep, linkId: string, url: string): Promise<PageRead> {
 		try {
-			return await step.do('read page', BROWSER_STEP, () => readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url));
+			const read: PageText & { finalUrl?: string } = await step.do('read page', BROWSER_STEP, () =>
+				readPage(this.env.BROWSER, this.env.SCREENSHOTS, linkId, url),
+			);
+			return { ...read, finalUrl: read.finalUrl ?? url };
 		} catch (e) {
 			const reason = (e as Error).message;
 			if (!BROWSER_RUN_FAILED.test(reason)) throw e;
-			const htmlKey = await step.do('fetch page (fallback)', FETCH_STEP, async () => {
+			const result: { key: string; finalUrl: string } | string = await step.do('fetch page (fallback)', FETCH_STEP, async () => {
 				log('warn', 'page_fallback', { linkId, reason });
 				return fetchPageHtml(this.env.SCREENSHOTS, linkId, url);
 			});
-			return step.do('convert page (fallback)', CONVERT_STEP, () => convertPage(this.env.AI, this.env.SCREENSHOTS, linkId, htmlKey));
+			const fetched = typeof result === 'string' ? { key: result, finalUrl: url } : result;
+			const text = await step.do('convert page (fallback)', CONVERT_STEP, () =>
+				convertPage(this.env.AI, this.env.SCREENSHOTS, linkId, fetched.key),
+			);
+			return { ...text, finalUrl: fetched.finalUrl };
 		}
 	}
 }

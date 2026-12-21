@@ -7,13 +7,14 @@ export const htmlKey = (linkId: string): string => `pages/${linkId}.html`;
 
 /**
  * Fallback step 1: fetches the page (SSRF check on every hop, at most 512 KB, 4xx not retried), saves the HTML at
- * `pages/<id>.html` and returns that key. The HTML goes through R2, not step state, to stay under the 1 MiB limit.
+ * `pages/<id>.html` and returns that key and the URL of the last hop. The HTML goes through R2, not step state, to
+ * stay under the 1 MiB limit.
  */
-export async function fetchPageHtml(bucket: R2Bucket, linkId: string, url: string): Promise<string> {
-	const html = await fetchPage(url);
+export async function fetchPageHtml(bucket: R2Bucket, linkId: string, url: string): Promise<{ key: string; finalUrl: string }> {
+	const { html, finalUrl } = await fetchPage(url);
 	const key = htmlKey(linkId);
 	await bucket.put(key, html, { httpMetadata: { contentType: 'text/html; charset=utf-8' } });
-	return key;
+	return { key, finalUrl };
 }
 
 /**

@@ -27,14 +27,14 @@ function html(title: string): string {
 }
 
 describe('fetchPageHtml()', () => {
-	it('stores the page HTML at pages/<id>.html as text/html and returns that key', async () => {
+	it('stores the page HTML at pages/<id>.html as text/html and returns that key and the finalUrl', async () => {
 		const id = uniqueId();
 		const page = html('Fallback page');
 		const fetchSpy = mockFetch('pass', { 'https://example.com/fallback': { headers: { 'content-type': 'text/html' }, body: page } });
 
-		const key = await fetchPageHtml(bucket(), id, 'https://example.com/fallback');
+		const result = await fetchPageHtml(bucket(), id, 'https://example.com/fallback');
 
-		expect(key).toBe(`pages/${id}.html`);
+		expect(result).toEqual({ key: `pages/${id}.html`, finalUrl: 'https://example.com/fallback' });
 		const stored = await readStored(bucket(), `pages/${id}.html`);
 		expect(stored?.text).toBe(page);
 		expect(stored?.contentType).toMatch(/^text\/html/);
@@ -48,8 +48,21 @@ describe('fetchPageHtml()', () => {
 		const first = await fetchPageHtml(bucket(), id, 'https://example.com/fallback-again');
 		const second = await fetchPageHtml(bucket(), id, 'https://example.com/fallback-again');
 
-		expect(second).toBe(first);
+		expect(second).toEqual(first);
 		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([`pages/${id}.html`]);
+	});
+
+	it('returns the last hop after redirects as finalUrl', async () => {
+		const id = uniqueId();
+		mockFetch('pass', {
+			'https://example.com/fallback-moved': { status: 301, headers: { location: 'https://example.org/fallback-landing' } },
+			'https://example.org/fallback-landing': { headers: { 'content-type': 'text/html' }, body: html('Landing') },
+		});
+
+		const result = await fetchPageHtml(bucket(), id, 'https://example.com/fallback-moved');
+
+		expect(result).toEqual({ key: `pages/${id}.html`, finalUrl: 'https://example.org/fallback-landing' });
+		expect((await readStored(bucket(), `pages/${id}.html`))?.text).toBe(html('Landing'));
 	});
 
 	it('throws a NonRetryableError for a 404 page and stores nothing', async () => {

@@ -51,6 +51,16 @@ describe('takeScreenshot()', () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
+	it('sends the URL it is given (the checked final URL of read page) as url, not another one', async () => {
+		const id = uniqueId();
+		const { browser, quickAction } = fakeBrowser({ screenshot: { image: jpegBytes() } });
+
+		await takeScreenshot(browser, bucket(), id, 'https://example.org/final');
+
+		expect(quickAction).toHaveBeenCalledTimes(1);
+		expect(quickAction.mock.calls[0][1].url).toBe('https://example.org/final');
+	});
+
 	it('stores the bytes at screenshots/<id>.jpg as image/jpeg and returns exactly that key', async () => {
 		const id = uniqueId();
 		const bytes = jpegBytes(7);
@@ -145,7 +155,9 @@ describe('readPage()', () => {
 	it('calls the markdown quick action with the URL', async () => {
 		const fetchSpy = mockFetch();
 		const id = uniqueId();
-		const { browser, quickAction } = fakeBrowser({ markdown: { markdown: '# Hello\n\nworld', meta: { status: 200 } } });
+		const { browser, quickAction } = fakeBrowser({
+			markdown: { markdown: '# Hello\n\nworld', meta: { status: 200, finalUrl: 'https://example.com/md' } },
+		});
 
 		await readPage(browser, bucket(), id, 'https://example.com/md');
 
@@ -159,7 +171,9 @@ describe('readPage()', () => {
 	it('stores the full Markdown at pages/<id>.md as text/markdown and returns the title from meta.title', async () => {
 		const id = uniqueId();
 		const markdown = '---\ntitle: Front title\n---\n\n# Heading\n\nBody text.';
-		const { browser } = fakeBrowser({ markdown: { markdown, meta: { status: 200, title: 'Meta title' } } });
+		const { browser } = fakeBrowser({
+			markdown: { markdown, meta: { status: 200, title: 'Meta title', finalUrl: 'https://example.com/full' } },
+		});
 
 		const result = await readPage(browser, bucket(), id, 'https://example.com/full');
 
@@ -172,21 +186,30 @@ describe('readPage()', () => {
 
 	it('takes the title from the frontmatter when meta has none', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: '---\ntitle: Front title\n---\n\n# Heading\n\nBody.' } });
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '---\ntitle: Front title\n---\n\n# Heading\n\nBody.', meta: { finalUrl: 'https://example.com/front' } },
+		});
 
 		expect((await readPage(browser, bucket(), id, 'https://example.com/front')).title).toBe('Front title');
 	});
 
 	it('takes the title from the first # heading when there is no meta.title and no frontmatter', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: 'Intro line\n\n# The heading\n\n## Second\n\nBody.', meta: { status: 200 } } });
+		const { browser } = fakeBrowser({
+			markdown: {
+				markdown: 'Intro line\n\n# The heading\n\n## Second\n\nBody.',
+				meta: { status: 200, finalUrl: 'https://example.com/heading' },
+			},
+		});
 
 		expect((await readPage(browser, bucket(), id, 'https://example.com/heading')).title).toBe('The heading');
 	});
 
 	it('gives a null title when the page has none', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: 'Just some text.', meta: { status: 200 } } });
+		const { browser } = fakeBrowser({
+			markdown: { markdown: 'Just some text.', meta: { status: 200, finalUrl: 'https://example.com/untitled' } },
+		});
 
 		expect((await readPage(browser, bucket(), id, 'https://example.com/untitled')).title).toBeNull();
 	});
@@ -194,7 +217,7 @@ describe('readPage()', () => {
 	it('returns text without the frontmatter, at most 8000 characters for a 200 000-character page, and stores it all', async () => {
 		const id = uniqueId();
 		const markdown = `---\ntitle: Long page\n---\n\n${'a'.repeat(200_000)}`;
-		const { browser } = fakeBrowser({ markdown: { markdown, meta: { status: 200 } } });
+		const { browser } = fakeBrowser({ markdown: { markdown, meta: { status: 200, finalUrl: 'https://example.com/long' } } });
 
 		const result = await readPage(browser, bucket(), id, 'https://example.com/long');
 
@@ -208,14 +231,22 @@ describe('readPage()', () => {
 
 	it('cuts a title to 200 characters', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: 'Body.', meta: { status: 200, title: 'T'.repeat(500) } } });
+		const { browser } = fakeBrowser({
+			markdown: { markdown: 'Body.', meta: { status: 200, title: 'T'.repeat(500), finalUrl: 'https://example.com/long-title' } },
+		});
 
 		expect((await readPage(browser, bucket(), id, 'https://example.com/long-title')).title).toBe('T'.repeat(200));
 	});
 
 	it('is safe to repeat: a second call writes the same key, leaving one object', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: [{ markdown: 'first' }, { markdown: 'second' }] });
+		const meta = { finalUrl: 'https://example.com/repeat' };
+		const { browser } = fakeBrowser({
+			markdown: [
+				{ markdown: 'first', meta },
+				{ markdown: 'second', meta },
+			],
+		});
 
 		await readPage(browser, bucket(), id, 'https://example.com/repeat');
 		await readPage(browser, bucket(), id, 'https://example.com/repeat');
@@ -227,7 +258,7 @@ describe('readPage()', () => {
 	it('logs page_saved with the linkId', async () => {
 		const spies = spyOnConsole();
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: '# Logged\n\ntext' } });
+		const { browser } = fakeBrowser({ markdown: { markdown: '# Logged\n\ntext', meta: { finalUrl: 'https://example.com/page-log' } } });
 
 		await readPage(browser, bucket(), id, 'https://example.com/page-log');
 
@@ -238,7 +269,9 @@ describe('readPage()', () => {
 
 	it.each([403, 404])('throws NonRetryableError("HTTP %i") when the site answered %i, and stores nothing', async (status) => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: '# Forbidden', meta: { status, title: 'Error page' } } });
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '# Forbidden', meta: { status, title: 'Error page', finalUrl: 'https://example.com/no' } },
+		});
 
 		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/no'));
 
@@ -249,7 +282,7 @@ describe('readPage()', () => {
 
 	it('throws a plain (retryable) Error "HTTP 502" when the site answered 502, and stores nothing', async () => {
 		const id = uniqueId();
-		const { browser } = fakeBrowser({ markdown: { markdown: 'Bad gateway', meta: { status: 502 } } });
+		const { browser } = fakeBrowser({ markdown: { markdown: 'Bad gateway', meta: { status: 502, finalUrl: 'https://example.com/502' } } });
 
 		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/502'));
 
@@ -321,6 +354,82 @@ describe('readPage()', () => {
 		},
 	);
 
+	it('returns finalUrl from meta.finalUrl (the page after its redirects)', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '# Moved\n\nbody', meta: { status: 200, finalUrl: 'https://example.org/final' } },
+		});
+
+		const result = await readPage(browser, bucket(), id, 'https://example.com/start');
+
+		expect(result.finalUrl).toBe('https://example.org/final');
+		expect(result.title).toBe('Moved');
+		expect(result.text).toContain('body');
+	});
+
+	it.each([
+		['meta without finalUrl', { markdown: '# No final', meta: { status: 200, title: 'No final' } }],
+		['no meta at all', { markdown: '# No meta' }],
+	] as const)(
+		'throws NonRetryableError "browser_run_bad_reply: no finalUrl" for a reply with %s, and stores nothing',
+		async (_label, answer) => {
+			const id = uniqueId();
+			const { browser } = fakeBrowser({ markdown: answer });
+
+			const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/no-final-url'));
+
+			expect(error).toBeInstanceOf(NonRetryableError);
+			expect(error.message).toBe('browser_run_bad_reply: no finalUrl');
+			expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+		},
+	);
+
+	it('refuses a page whose redirectChain went through http://10.0.0.1/ even though finalUrl is public, and stores nothing', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: {
+				markdown: '# Laundered',
+				meta: {
+					status: 200,
+					finalUrl: 'https://example.com/landing',
+					redirectChain: [
+						{ url: 'https://example.com/hop', status: 302 },
+						{ url: 'http://10.0.0.1/', status: 302 },
+						{ url: 'https://example.com/landing', status: 200 },
+					],
+				},
+			},
+		});
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/hop'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toMatch(/blocked_address/);
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
+	it('accepts a redirectChain of public hops', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: {
+				markdown: '# Public hops',
+				meta: {
+					status: 200,
+					finalUrl: 'https://example.org/end',
+					redirectChain: [
+						{ url: 'https://example.com/start', status: 301 },
+						{ url: 'https://example.org/end', status: 200 },
+					],
+				},
+			},
+		});
+
+		const result = await readPage(browser, bucket(), id, 'https://example.com/start');
+
+		expect(result.finalUrl).toBe('https://example.org/end');
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([`pages/${id}.md`]);
+	});
+
 	it('accepts a page whose redirects ended on a public URL (meta.finalUrl)', async () => {
 		const id = uniqueId();
 		const { browser } = fakeBrowser({
@@ -342,6 +451,54 @@ describe('readPage()', () => {
 		expect(error).toBeInstanceOf(NonRetryableError);
 		expect(error.message.startsWith('browser_run_bad_reply')).toBe(true);
 		expect(await readStored(bucket(), `pages/${id}.md`)).toBeNull();
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
+	it.each([
+		['redirectChain: null', null],
+		['redirectChain an object, not an array', { url: 'https://example.com/hop' }],
+		['a null hop', [{ url: 'https://example.com/hop' }, null]],
+		['a hop whose url is a number', [{ url: 42 }]],
+	] as const)('throws NonRetryableError browser_run_bad_reply for a reply with %s, and stores nothing', async (_label, redirectChain) => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: { markdown: '# Odd chain', meta: { status: 200, finalUrl: 'https://example.com/odd-chain', redirectChain } },
+		});
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/odd-chain'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message.startsWith('browser_run_bad_reply')).toBe(true);
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
+	});
+
+	it('skips a redirectChain hop without url and succeeds with a public finalUrl', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({
+			markdown: {
+				markdown: '# Hop without url',
+				meta: {
+					status: 200,
+					finalUrl: 'https://example.org/end',
+					redirectChain: [{ status: 301 }, { url: 'https://example.org/end', status: 200 }],
+				},
+			},
+		});
+
+		const result = await readPage(browser, bucket(), id, 'https://example.com/hop-without-url');
+
+		expect(result.finalUrl).toBe('https://example.org/end');
+		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([`pages/${id}.md`]);
+	});
+
+	it('throws NonRetryableError "browser_run_bad_reply: no finalUrl" when meta.finalUrl is not a string, and stores nothing', async () => {
+		const id = uniqueId();
+		const { browser } = fakeBrowser({ markdown: { markdown: '# Number', meta: { status: 200, finalUrl: 42 } } });
+
+		const error = await rejection(readPage(browser, bucket(), id, 'https://example.com/number-final-url'));
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect(error.message).toBe('browser_run_bad_reply: no finalUrl');
 		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
 	});
 

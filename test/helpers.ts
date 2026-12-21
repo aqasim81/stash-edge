@@ -358,16 +358,27 @@ export function fakeAi(answer: { markdown: string } | { error: string }): { ai: 
 }
 
 /** The part of a Workflow instance modifier these helpers use. */
-type StepMocker = { mockStepResult(step: { name: string }, result: unknown): Promise<void> };
+type StepMocker = {
+	mockStepResult(step: { name: string }, result: unknown): Promise<void>;
+	disableSleeps(steps?: { name: string; index?: number }[]): Promise<void>;
+};
+
+/** The ProcessLink sleeps (Browser Run pacing), disabled by name only, never all sleeps. */
+export const PACING_SLEEPS = [{ name: 'pace browser run' }, { name: 'wait for browser slot' }];
 
 /**
- * Mocks the ProcessLink steps that call outside services (Browser Run, the site, Workers AI) with successes, so a
- * test that starts real Workflow instances never reaches the local Chrome or Workers AI. The fallback steps are
- * mocked too, in case they run.
+ * Mocks the ProcessLink steps that call outside services (DNS over HTTPS, Browser Run, the site, Workers AI) with
+ * successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome or Workers AI. The
+ * fallback steps are mocked too, in case they run. The two pacing sleeps are disabled by name.
  */
 export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg'): Promise<void> {
+	const finalUrl = 'https://example.com/';
+	await m.disableSleeps(PACING_SLEEPS);
+	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
+	await m.mockStepResult({ name: 'check address' }, 'example.com');
+	await m.mockStepResult({ name: 'check final address' }, 'example.com');
 	await m.mockStepResult({ name: 'screenshot' }, key);
-	await m.mockStepResult({ name: 'read page' }, { title, text: 'page text' });
-	await m.mockStepResult({ name: 'fetch page (fallback)' }, 'pages/test.html');
+	await m.mockStepResult({ name: 'read page' }, { title, text: 'page text', finalUrl });
+	await m.mockStepResult({ name: 'fetch page (fallback)' }, { key: 'pages/test.html', finalUrl });
 	await m.mockStepResult({ name: 'convert page (fallback)' }, { title, text: 'page text' });
 }

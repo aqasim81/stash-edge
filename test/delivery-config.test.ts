@@ -9,7 +9,14 @@ type D1Entry = { binding: string; database_name?: string; database_id?: string; 
 /** A queue producer entry. */
 type Producer = { binding: string; queue?: string };
 /** A queue consumer entry. */
-type Consumer = { queue: string; dead_letter_queue?: string; max_retries?: number; max_batch_size?: number; max_batch_timeout?: number };
+type Consumer = {
+	queue: string;
+	dead_letter_queue?: string;
+	max_retries?: number;
+	max_batch_size?: number;
+	max_batch_timeout?: number;
+	max_concurrency?: number;
+};
 /** A Workflow binding entry. */
 type WorkflowEntry = { binding: string; name?: string; class_name?: string };
 /** An R2 bucket binding entry. */
@@ -192,6 +199,13 @@ describe('wrangler.jsonc environments: both consumers have a DLQ and QUEUE_MAX_R
 		expect(consumer(staging)).toBeDefined();
 		expect(consumer(staging)?.max_batch_size).toBe(consumer(production)?.max_batch_size);
 		expect(consumer(staging)?.max_batch_timeout).toBe(consumer(production)?.max_batch_timeout);
+	});
+
+	it('top level, production and staging consumers have max_concurrency 1, and staging equals production (#29)', () => {
+		expect(consumer(config)?.max_concurrency).toBe(1);
+		expect(consumer(production)?.max_concurrency).toBe(1);
+		expect(consumer(staging)?.max_concurrency).toBe(1);
+		expect(consumer(staging)?.max_concurrency).toBe(consumer(production)?.max_concurrency);
 	});
 });
 

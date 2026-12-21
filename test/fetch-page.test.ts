@@ -9,7 +9,7 @@ afterEach(() => {
 
 /** Fetches a page (SSRF-checked, at most 512 KB) and returns its `<title>`, as the fallback page step does. */
 async function titleOf(url: string): Promise<string | null> {
-	return extractTitle(await fetchPage(url));
+	return extractTitle((await fetchPage(url)).html);
 }
 
 /** Waits for a promise that must reject and returns what it rejected with. */
@@ -270,17 +270,51 @@ describe('page size cap', () => {
 		const { page, stats } = bigPage(100, 'Near the top');
 		mockFetch('pass', { 'https://example.com/big-text': page });
 
-		const text = await fetchPage('https://example.com/big-text');
+		const { html: text } = await fetchPage('https://example.com/big-text');
 
 		expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_PAGE_BYTES);
 		expect(text).toContain('<title>Near the top</title>');
 		expect(stats.cancelled).toBe(true);
 	});
 
-	it('fetchPage returns the whole text of a small page', async () => {
+	it('fetchPage returns the whole text of a small page as html, and its URL as finalUrl', async () => {
 		mockFetch('pass', { 'https://example.com/small': htmlPage('Small') });
 
-		expect(await fetchPage('https://example.com/small')).toBe('<html><head><title>Small</title></head><body>hi</body></html>');
+		expect(await fetchPage('https://example.com/small')).toEqual({
+			html: '<html><head><title>Small</title></head><body>hi</body></html>',
+			finalUrl: 'https://example.com/small',
+		});
+	});
+});
+
+describe('fetchPage() finalUrl: the last hop after redirects', () => {
+	it('returns the URL of the page at the end of a redirect', async () => {
+		mockFetch('pass', {
+			'https://example.com/final/start': redirectTo('https://example.org/final/end'),
+			'https://example.org/final/end': htmlPage('End'),
+		});
+
+		const page = await fetchPage('https://example.com/final/start');
+
+		expect(page.finalUrl).toBe('https://example.org/final/end');
+		expect(extractTitle(page.html)).toBe('End');
+	});
+
+	it('resolves a relative redirect into an absolute finalUrl', async () => {
+		mockFetch('pass', {
+			'https://example.com/final-rel/start': redirectTo('/final-rel/end'),
+			'https://example.com/final-rel/end': htmlPage('Relative end'),
+		});
+
+		expect((await fetchPage('https://example.com/final-rel/start')).finalUrl).toBe('https://example.com/final-rel/end');
+	});
+
+	it('returns the fifth hop after 5 redirects', async () => {
+		const pages: Record<string, FakePage> = { 'https://example.com/final-five/5': htmlPage('Five') };
+		for (let i = 0; i < 5; i++) pages[`https://example.com/final-five/${i}`] = redirectTo(`https://example.com/final-five/${i + 1}`);
+		mockFetch('pass', pages);
+
+		expect((await fetchPage('https://example.com/final-five/0')).finalUrl).toBe('https://example.com/final-five/5');
 	});
 });
 

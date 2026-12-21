@@ -2,7 +2,8 @@ import { introspectWorkflowInstance } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { allLoggedLines, expectOnlySiteverify, getLink, insertLink, mockSiteverify, spyOnConsole } from './helpers';
+import { BROWSER_PACE, BROWSER_SLOT_SECONDS } from '../src/process-link';
+import { allLoggedLines, expectOnlySiteverify, getLink, insertLink, loggedLines, mockSiteverify, spyOnConsole } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -11,37 +12,58 @@ afterEach(() => {
 /** The Workflow's step names, as in the plan's step table. */
 const STEP = {
 	markProcessing: 'mark processing',
-	screenshot: 'screenshot',
+	waitForSlot: 'wait for browser slot',
+	checkAddress: 'check address',
 	readPage: 'read page',
 	fetchFallback: 'fetch page (fallback)',
 	convertFallback: 'convert page (fallback)',
+	checkFinalAddress: 'check final address',
+	paceBrowserRun: 'pace browser run',
+	screenshot: 'screenshot',
 	markDone: 'mark done',
 	markFailed: 'mark failed',
+	removeObjects: 'remove objects',
 } as const;
 
 /** A mocked step: its result, or the error it throws on every attempt. */
 type StepMock = { result: unknown } | { error: Error };
 
-/** Mocks for the four outside-service steps; a missing entry gets a default success. */
-type StepMocks = { screenshot?: StepMock; readPage?: StepMock; fetchFallback?: StepMock; convertFallback?: StepMock };
+/** Mocks for the outside-service steps (DoH, Browser Run, the site, Workers AI); a missing entry gets a default success. */
+type StepMocks = {
+	checkAddress?: StepMock;
+	readPage?: StepMock;
+	fetchFallback?: StepMock;
+	convertFallback?: StepMock;
+	checkFinalAddress?: StepMock;
+	screenshot?: StepMock;
+};
 
 /** The modifier passed to `instance.modify()`. */
 type Modifier = Parameters<Parameters<Awaited<ReturnType<typeof introspectWorkflowInstance>>['modify']>[0]>[0];
+
+/** A sleep step, by name. */
+type SleepStep = { name: string };
+
+/** The two pacing sleeps; `runLink` disables both by name unless a test says otherwise. Never all sleeps. */
+const PACING_SLEEPS: SleepStep[] = [{ name: STEP.paceBrowserRun }, { name: STEP.waitForSlot }];
 
 /** The title a fallback mock returns; a link must never end with it when the fallback is not meant to run. */
 const FALLBACK_TITLE = 'Fallback title';
 
 /**
- * Mocks every step that calls an outside service (Browser Run, the site, Workers AI), so no test starts the local
- * Chrome or reaches Workers AI. Retry delays are off.
+ * Mocks every step that calls an outside service (DoH, Browser Run, the site, Workers AI), so no test reaches
+ * cloudflare-dns.com, starts the local Chrome or reaches Workers AI. Retry delays are off.
  */
-async function mockOutsideSteps(m: Modifier, id: string, mocks: StepMocks = {}): Promise<void> {
+async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: StepMocks = {}): Promise<void> {
 	await m.disableRetryDelays();
+	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
 	const all: [string, StepMock][] = [
-		[STEP.screenshot, mocks.screenshot ?? { result: `screenshots/${id}.jpg` }],
-		[STEP.readPage, mocks.readPage ?? { result: { title: 'T', text: 'page text' } }],
-		[STEP.fetchFallback, mocks.fetchFallback ?? { result: `pages/${id}.html` }],
+		[STEP.checkAddress, mocks.checkAddress ?? { result: new URL(url).hostname }],
+		[STEP.readPage, mocks.readPage ?? { result: { title: 'T', text: 'page text', finalUrl: url } }],
+		[STEP.fetchFallback, mocks.fetchFallback ?? { result: { key: `pages/${id}.html`, finalUrl: url } }],
 		[STEP.convertFallback, mocks.convertFallback ?? { result: { title: FALLBACK_TITLE, text: 'fallback text' } }],
+		[STEP.checkFinalAddress, mocks.checkFinalAddress ?? { result: 'final.example' }],
+		[STEP.screenshot, mocks.screenshot ?? { result: `screenshots/${id}.jpg` }],
 	];
 	for (const [name, mock] of all) {
 		if ('error' in mock) await m.mockStepError({ name }, mock.error);
@@ -49,11 +71,14 @@ async function mockOutsideSteps(m: Modifier, id: string, mocks: StepMocks = {}):
 	}
 }
 
+/** A Workflow instance as far as these helpers read it. */
+type StepWaiter = { waitForStepResult(step: { name: string }): Promise<unknown> };
+
 /** Waits for a step's result, failing (instead of hanging) if the step never ran under that name. */
-async function stepResult(instance: { waitForStepResult(step: { name: string }): Promise<unknown> }, name: string): Promise<unknown> {
+async function stepResult(instance: StepWaiter, name: string, ms = 3000): Promise<unknown> {
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`step "${name}" did not run`)), 3000);
+		timer = setTimeout(() => reject(new Error(`step "${name}" did not run`)), ms);
 	});
 	try {
 		return await Promise.race([instance.waitForStepResult({ name }), timeout]);
@@ -62,16 +87,26 @@ async function stepResult(instance: { waitForStepResult(step: { name: string }):
 	}
 }
 
+/** Asserts that a step of a completed instance never gave a result (it never ran, or never succeeded). */
+async function expectNoResult(instance: StepWaiter, name: string): Promise<void> {
+	await expect(stepResult(instance, name, 500), `step "${name}" gave a result`).rejects.toThrow('did not run');
+}
+
+/** Options of a run: the batch slot in the params, and which sleeps are disabled (by name). */
+type RunOptions = { slot?: number; sleeps?: SleepStep[] };
+
 /** Inserts a queued link, starts its Workflow with the given step mocks and waits until it completes. */
-async function runLink(id: string, url: string, mocks: StepMocks = {}, extra?: (m: Modifier) => Promise<void>) {
+async function runLink(id: string, url: string, mocks: StepMocks = {}, extra?: (m: Modifier) => Promise<void>, options: RunOptions = {}) {
 	await insertLink(id, url);
 	const instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
 	try {
 		await instance.modify(async (m) => {
-			await mockOutsideSteps(m, id, mocks);
+			await m.disableSleeps(options.sleeps ?? PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url, mocks);
 			if (extra) await extra(m);
 		});
-		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		const params = options.slot === undefined ? { linkId: id, url } : { linkId: id, url, slot: options.slot };
+		await env.PROCESS_LINK.create({ id, params });
 		// run() catches every error and runs 'mark failed', so the instance ends complete, not errored.
 		await instance.waitForStatus('complete');
 		return instance;
@@ -79,6 +114,11 @@ async function runLink(id: string, url: string, mocks: StepMocks = {}, extra?: (
 		await instance[Symbol.asyncDispose]();
 		throw e;
 	}
+}
+
+/** The three R2 keys a link can own. */
+function linkKeys(id: string): string[] {
+	return [`screenshots/${id}.jpg`, `pages/${id}.md`, `pages/${id}.html`];
 }
 
 describe('ProcessLink Workflow: success', () => {
@@ -96,15 +136,17 @@ describe('ProcessLink Workflow: success', () => {
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('runs the steps of the plan, by name: mark processing, screenshot, read page, mark done', async () => {
+	it('runs the steps of the plan, by name: mark processing, check address, read page, screenshot, mark done', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-step-names-1';
+		const url = 'https://example.com/workflow-step-names';
 
-		await using instance = await runLink(id, 'https://example.com/workflow-step-names');
+		await using instance = await runLink(id, url);
 
 		await stepResult(instance, STEP.markProcessing);
+		await stepResult(instance, STEP.checkAddress);
+		expect(await stepResult(instance, STEP.readPage)).toEqual({ title: 'T', text: 'page text', finalUrl: url });
 		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
-		expect(await stepResult(instance, STEP.readPage)).toEqual({ title: 'T', text: 'page text' });
 		await stepResult(instance, STEP.markDone);
 		expect((await getLink(id))?.title).not.toBe(FALLBACK_TITLE);
 		expectOnlySiteverify(fetchSpy, 0);
@@ -113,9 +155,10 @@ describe('ProcessLink Workflow: success', () => {
 	it('does not store the page text in D1 (only title and screenshot key)', async () => {
 		mockSiteverify(true);
 		const id = 'workflow-no-text-1';
+		const url = 'https://example.com/workflow-no-text';
 
-		await using _instance = await runLink(id, 'https://example.com/workflow-no-text', {
-			readPage: { result: { title: 'Title only', text: 'secret page body' } },
+		await using _instance = await runLink(id, url, {
+			readPage: { result: { title: 'Title only', text: 'secret page body', finalUrl: url } },
 		});
 
 		const link = await getLink(id);
@@ -124,12 +167,79 @@ describe('ProcessLink Workflow: success', () => {
 	});
 });
 
+describe('ProcessLink Workflow: screenshot of the final URL, after read page (#29)', () => {
+	it('takes the screenshot after read page returned another final URL, and checks that final address first', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-final-url-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-final-url', {
+			readPage: { result: { title: 'Moved', text: 'page text', finalUrl: 'https://example.org/final' } },
+		});
+
+		await stepResult(instance, STEP.checkFinalAddress);
+		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe('Moved');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('skips check final address when the final URL has the same host', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-same-host-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-same-host', {
+			readPage: { result: { title: 'Same', text: 'page text', finalUrl: 'https://example.com/workflow-same-host/after' } },
+		});
+
+		expect((await getLink(id))?.status).toBe('done');
+		await expectNoResult(instance, STEP.checkFinalAddress);
+	});
+
+	it('ends failed and takes no screenshot when check final address finds a blocked address', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-final-blocked-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-final-blocked', {
+			readPage: { result: { title: 'Rebound', text: 'page text', finalUrl: 'https://rebind.example.org/' } },
+			checkFinalAddress: { error: new NonRetryableError('blocked_address: rebind.example.org resolves to 127.0.0.1') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('blocked_address');
+		expect(link?.screenshot_key).toBeNull();
+		await expectNoResult(instance, STEP.screenshot);
+	});
+});
+
+describe('ProcessLink Workflow: the address is checked before Browser Run (#29)', () => {
+	it('ends failed when check address finds a private address; read page and screenshot never ran', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-check-address-1';
+
+		await using instance = await runLink(id, 'https://a.test/page', {
+			checkAddress: { error: new NonRetryableError('blocked_address: a.test resolves to 10.0.0.1') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('blocked_address');
+		expect(link?.screenshot_key).toBeNull();
+		await expectNoResult(instance, STEP.readPage);
+		await expectNoResult(instance, STEP.screenshot);
+		await expectNoResult(instance, STEP.fetchFallback);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
 describe('ProcessLink Workflow: the site said no (4xx is not retried, no fallback)', () => {
-	it('ends failed with error HTTP 403 when read page fails with NonRetryableError("HTTP 403"); the fallback steps do not run', async () => {
+	it('ends failed with error HTTP 403 when read page fails with NonRetryableError("HTTP 403"); no fallback, no screenshot', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-403-1';
 
-		await using _instance = await runLink(id, 'https://example.com/workflow-403', {
+		await using instance = await runLink(id, 'https://example.com/workflow-403', {
 			readPage: { error: new NonRetryableError('HTTP 403') },
 		});
 
@@ -138,20 +248,25 @@ describe('ProcessLink Workflow: the site said no (4xx is not retried, no fallbac
 		expect(link?.error).toContain('HTTP 403');
 		expect(link?.title).not.toBe(FALLBACK_TITLE);
 		expect(link?.screenshot_key).toBeNull();
+		await expectNoResult(instance, STEP.fetchFallback);
+		await expectNoResult(instance, STEP.screenshot);
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
-	it('does not fall back for a blocked address either', async () => {
+	it('does not fall back for a blocked address either, and a redirect to 127.0.0.1 produces no screenshot', async () => {
 		mockSiteverify(true);
 		const id = 'workflow-blocked-1';
 
-		await using _instance = await runLink(id, 'https://example.com/workflow-blocked', {
+		await using instance = await runLink(id, 'https://example.com/workflow-blocked', {
 			readPage: { error: new NonRetryableError('blocked_address: 127.0.0.1') },
 		});
 
 		const link = await getLink(id);
 		expect(link?.status).toBe('failed');
 		expect(link?.error).toContain('blocked_address');
+		await expectNoResult(instance, STEP.screenshot);
+		await expectNoResult(instance, STEP.fetchFallback);
+		expect(await env.SCREENSHOTS.get(`screenshots/${id}.jpg`)).toBeNull();
 	});
 });
 
@@ -159,15 +274,17 @@ describe('ProcessLink Workflow: Browser Run failed, the fallback takes over', ()
 	it.each([
 		['browser_run_422', new NonRetryableError('browser_run_422: HTML to Markdown conversion failed')],
 		['browser_run_bad_reply', new NonRetryableError('browser_run_bad_reply: success false')],
+		['browser_run_bad_reply-no-final-url', new NonRetryableError('browser_run_bad_reply: no finalUrl')],
 		['browser_run_503 (after its retries)', new Error('browser_run_503: service unavailable')],
 		['browser_run_unavailable (after its retries)', new Error('browser_run_unavailable: Network connection lost.')],
 	])('runs fetch page (fallback) and convert page (fallback) after %s and ends done with the fallback title', async (label, error) => {
 		const fetchSpy = mockSiteverify(true);
 		const id = `workflow-fallback-${label.split(' ')[0]}`;
+		const url = `https://example.com/${id}`;
 
-		await using instance = await runLink(id, `https://example.com/${id}`, { readPage: { error } });
+		await using instance = await runLink(id, url, { readPage: { error } });
 
-		expect(await stepResult(instance, STEP.fetchFallback)).toBe(`pages/${id}.html`);
+		expect(await stepResult(instance, STEP.fetchFallback)).toEqual({ key: `pages/${id}.html`, finalUrl: url });
 		expect(await stepResult(instance, STEP.convertFallback)).toEqual({ title: FALLBACK_TITLE, text: 'fallback text' });
 		const link = await getLink(id);
 		expect(link?.status).toBe('done');
@@ -175,6 +292,22 @@ describe('ProcessLink Workflow: Browser Run failed, the fallback takes over', ()
 		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
 		expect(link?.error).toBeNull();
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it("carries the fallback's final URL past convert page: a final URL on another host is checked, then screenshotted", async () => {
+		mockSiteverify(true);
+		const id = 'workflow-fallback-final-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-fallback-final', {
+			readPage: { error: new NonRetryableError('browser_run_422: conversion failed') },
+			fetchFallback: { result: { key: `pages/${id}.html`, finalUrl: 'https://example.org/fallback-final' } },
+		});
+
+		await stepResult(instance, STEP.checkFinalAddress);
+		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe(FALLBACK_TITLE);
 	});
 
 	it('ends failed when the fallback fails too', async () => {
@@ -192,7 +325,7 @@ describe('ProcessLink Workflow: Browser Run failed, the fallback takes over', ()
 	});
 });
 
-describe('ProcessLink Workflow: screenshot failure', () => {
+describe('ProcessLink Workflow: screenshot failure (the decision: a failed screenshot fails the link, #29)', () => {
 	it('ends failed when the screenshot step fails, without screenshot_key, even with a browser_run_ error', async () => {
 		const fetchSpy = mockSiteverify(true);
 		const id = 'workflow-screenshot-failed-1';
@@ -207,6 +340,183 @@ describe('ProcessLink Workflow: screenshot failure', () => {
 		expect(link?.screenshot_key).toBeNull();
 		expect(link?.title).toBeNull();
 		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('ends failed when the screenshot is rate limited (browser_run_429) on every attempt after read page succeeded; no fallback', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-screenshot-429-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-screenshot-429', {
+			screenshot: { error: new Error('browser_run_429: rate limited') },
+		});
+
+		expect(await stepResult(instance, STEP.readPage)).toEqual(expect.objectContaining({ title: 'T' }));
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('browser_run_429');
+		expect(link?.screenshot_key).toBeNull();
+		expect(link?.title).toBeNull();
+		await expectNoResult(instance, STEP.fetchFallback);
+		await expectNoResult(instance, STEP.convertFallback);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+});
+
+describe('ProcessLink Workflow: Browser Run pacing (#29)', () => {
+	it('exports BROWSER_PACE = "10 seconds" (Free plan: 1 quick action per 10 s) and BROWSER_SLOT_SECONDS = 30', () => {
+		expect(BROWSER_PACE).toBe('10 seconds');
+		expect(BROWSER_SLOT_SECONDS).toBe(30);
+	});
+
+	it('ends done with slot 2 when wait for browser slot and pace browser run are disabled by name', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-slot-2';
+
+		await using _instance = await runLink(id, 'https://example.com/workflow-slot-2', {}, undefined, { slot: 2 });
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+
+	it.each([
+		['slot 0', 0],
+		['no slot', undefined],
+	])('ends done with %s with only pace browser run disabled (no slot sleep)', async (label, slot) => {
+		mockSiteverify(true);
+		const id = `workflow-${label.replace(' ', '-')}`;
+
+		await using _instance = await runLink(id, `https://example.com/${id}`, {}, undefined, {
+			slot,
+			sleeps: [{ name: STEP.paceBrowserRun }],
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+
+	it('ends done on the fallback path with the pacing sleep disabled by name', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-paced-fallback-1';
+
+		await using _instance = await runLink(id, 'https://example.com/workflow-paced-fallback', {
+			readPage: { error: new NonRetryableError('browser_run_422: conversion failed') },
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe(FALLBACK_TITLE);
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+});
+
+describe('ProcessLink Workflow: a failed link leaves no R2 objects (#29)', () => {
+	it('removes screenshots/<id>.jpg, pages/<id>.md and pages/<id>.html when mark done fails for good', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-remove-objects-1';
+		for (const key of linkKeys(id)) await env.SCREENSHOTS.put(key, `object ${key}`);
+
+		await using _instance = await runLink(id, 'https://example.com/workflow-remove-objects', {}, async (m) => {
+			await m.mockStepError({ name: STEP.markDone }, new Error('D1 unavailable'));
+		});
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+	});
+
+	it('still completes, failed, for a link that has no objects', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-remove-nothing-1';
+
+		// runLink returns only after the instance reached `complete`.
+		await using _instance = await runLink(id, 'https://example.com/workflow-remove-nothing', {
+			readPage: { error: new NonRetryableError('HTTP 404') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+	});
+
+	it('logs objects_not_removed with the linkId when remove objects fails for good; the link stays failed and the instance completes', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-remove-fails-1';
+		await env.SCREENSHOTS.put(`pages/${id}.md`, 'left behind');
+
+		await using _instance = await runLink(
+			id,
+			'https://example.com/workflow-remove-fails',
+			{ readPage: { error: new NonRetryableError('HTTP 404') } },
+			async (m) => {
+				await m.mockStepError({ name: STEP.removeObjects }, new Error('R2 unavailable'));
+			},
+		);
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		expect(link?.error).toContain('HTTP 404');
+		const notRemoved = loggedLines(spies.warn).filter((line) => line.event === 'objects_not_removed');
+		expect(notRemoved.length).toBeGreaterThan(0);
+		expect(notRemoved[0].linkId).toBe(id);
+	});
+});
+
+describe('ProcessLink Workflow: remove objects runs even when mark failed fails for good', () => {
+	it('removes the R2 objects of the link although the mark failed step throws on every attempt', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-mark-failed-throws-1';
+		const url = 'https://example.com/workflow-mark-failed-throws';
+		for (const key of linkKeys(id)) await env.SCREENSHOTS.put(key, `object ${key}`);
+		await insertLink(id, url);
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url, { readPage: { error: new NonRetryableError('HTTP 404') } });
+			await m.mockStepError({ name: STEP.markFailed }, new Error('D1 unavailable'));
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		// markFailed rethrows the mark failed error after its finally block, so the instance ends errored.
+		await instance.waitForStatus('errored');
+
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+	});
+});
+
+describe('ProcessLink Workflow: replay of step results cached before #29', () => {
+	it('ends done when read page returns { title, text } without finalUrl (the first URL is used)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-replay-no-final-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-replay-no-final', {
+			readPage: { result: { title: 'Old shape', text: 'page text' } },
+		});
+
+		expect(await stepResult(instance, STEP.screenshot)).toBe(`screenshots/${id}.jpg`);
+		await expectNoResult(instance, STEP.checkFinalAddress);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe('Old shape');
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
+	});
+
+	it('ends done with the fallback title when fetch page (fallback) returns a plain key string (old shape)', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-replay-plain-key-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-replay-plain-key', {
+			readPage: { error: new NonRetryableError('browser_run_422: conversion failed') },
+			fetchFallback: { result: `pages/${id}.html` },
+		});
+
+		expect(await stepResult(instance, STEP.convertFallback)).toEqual({ title: FALLBACK_TITLE, text: 'fallback text' });
+		await expectNoResult(instance, STEP.checkFinalAddress);
+		const link = await getLink(id);
+		expect(link?.status).toBe('done');
+		expect(link?.title).toBe(FALLBACK_TITLE);
+		expect(link?.screenshot_key).toBe(`screenshots/${id}.jpg`);
 	});
 });
 

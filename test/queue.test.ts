@@ -34,7 +34,7 @@ type BatchResult = WorkflowBatchCreateResult;
 
 /** A fake Workflow binding with only `createBatch` (no `create` or `get`), answering with `result` or rejecting. */
 function fakeWorkflow(result: BatchResult | Error) {
-	const createBatch = vi.fn((_options: { instances: { id?: string; params?: LinkMessage }[] }) =>
+	const createBatch = vi.fn((_options: { instances: { id?: string; params?: LinkMessage & { slot?: number } }[] }) =>
 		result instanceof Error ? Promise.reject(result) : Promise.resolve(result),
 	);
 	return { binding: { createBatch } as unknown as Env['PROCESS_LINK'], createBatch };
@@ -143,13 +143,36 @@ describe('queue consumer', () => {
 		expect(fake.createBatch).toHaveBeenCalledTimes(1);
 		expect(fake.createBatch).toHaveBeenCalledWith({
 			instances: [
-				{ id: 'fake-a', params: { linkId: 'fake-a', url: 'https://example.com/fake-a' } },
-				{ id: 'fake-b', params: { linkId: 'fake-b', url: 'https://example.com/fake-b' } },
+				{ id: 'fake-a', params: { linkId: 'fake-a', url: 'https://example.com/fake-a', slot: 0 } },
+				{ id: 'fake-b', params: { linkId: 'fake-b', url: 'https://example.com/fake-b', slot: 1 } },
 			],
 		});
 		expect(result.explicitAcks).toEqual(['one-call-0', 'one-call-1']);
 		expect(result.retryMessages).toEqual([]);
 		expect(result.retryBatch.retry).toBe(false);
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('staggers a batch for Browser Run: params get slot 0, 1, 2 in message order (#29)', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const fake = fakeWorkflow({ created: [], errors: [] });
+		const messages: LinkMessage[] = [
+			{ linkId: 'slot-a', url: 'https://example.com/slot-a' },
+			{ linkId: 'slot-b', url: 'https://example.com/slot-b' },
+			{ linkId: 'slot-c', url: 'https://example.com/slot-c' },
+		];
+
+		const result = await runQueue(makeBatch(messages, 'slots'), envWith(fake.binding));
+
+		expect(fake.createBatch).toHaveBeenCalledTimes(1);
+		expect(fake.createBatch).toHaveBeenCalledWith({
+			instances: [
+				{ id: 'slot-a', params: { linkId: 'slot-a', url: 'https://example.com/slot-a', slot: 0 } },
+				{ id: 'slot-b', params: { linkId: 'slot-b', url: 'https://example.com/slot-b', slot: 1 } },
+				{ id: 'slot-c', params: { linkId: 'slot-c', url: 'https://example.com/slot-c', slot: 2 } },
+			],
+		});
+		expect(result.explicitAcks).toEqual(['slots-0', 'slots-1', 'slots-2']);
 		expectOnlySiteverify(fetchSpy, 0);
 	});
 
