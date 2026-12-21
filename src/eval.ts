@@ -1,7 +1,7 @@
 import { pageText, type PageText } from './browser-run';
 import { extractTitle, fetchPage } from './fetch-page';
 import { assertPublicHost } from './resolve-host';
-import { answerText, FALLBACK_MODEL, MAX_SENTENCES, SUMMARY_MODEL, type SummaryModel } from './summary';
+import { answerText, FALLBACK_MODEL, firstSentences, MAX_SENTENCES, SUMMARY_MODEL, type SummaryModel } from './summary';
 
 /** The share of summaries that must pass all checks (PRD 6.8). */
 export const TARGET_PASS_RATE = 0.9;
@@ -140,18 +140,16 @@ export function sentenceCount(text: string): number {
 
 /**
  * The answer checks: sentences in the model's answer without reasoning and Markdown markers (0 for none), at most
- * three of them (no answer fails), and `cut` when the three-sentence cut dropped sentences (more than three in the
- * answer and more than in the summary; the 600-character cut alone does not count).
+ * three of them (no answer fails), and `cut` when the app's three-sentence cut (`firstSentences`) dropped text from
+ * it (the 600-character cut alone does not count).
  */
-function checkAnswer(
-	answer: string | null | undefined,
-	sentences: number,
-): Pick<SummaryCheck, 'answerSentences' | 'answerMaxThreeSentences' | 'cut'> {
-	const answerSentences = answer ? sentenceCount(answerText(answer)) : 0;
+function checkAnswer(answer: string | null | undefined): Pick<SummaryCheck, 'answerSentences' | 'answerMaxThreeSentences' | 'cut'> {
+	const text = answer ? answerText(answer) : '';
+	const answerSentences = sentenceCount(text);
 	return {
 		answerSentences,
 		answerMaxThreeSentences: answerSentences >= 1 && answerSentences <= MAX_SENTENCES,
-		cut: answerSentences > MAX_SENTENCES && answerSentences > sentences,
+		cut: firstSentences(text) !== text,
 	};
 }
 
@@ -165,7 +163,7 @@ export function checkSummary(summary: string | null, title: string, answer?: str
 	const text = summary?.trim() ?? '';
 	if (text === '') {
 		const empty = { notEmpty: false, maxThreeSentences: false, sharesKeyword: false, sentences: 0, keyword: null, pass: false };
-		return { ...empty, ...checkAnswer(answer, 0), ...note };
+		return { ...empty, ...checkAnswer(answer), ...note };
 	}
 	const sentences = sentenceCount(text);
 	const summaryStems = new Set(words(text).map(stem));
@@ -174,7 +172,7 @@ export function checkSummary(summary: string | null, title: string, answer?: str
 	const maxThreeSentences = sentences <= MAX_SENTENCES;
 	const sharesKeyword = keyword !== null;
 	const pass = maxThreeSentences && sharesKeyword;
-	return { notEmpty: true, maxThreeSentences, sharesKeyword, sentences, ...checkAnswer(answer, sentences), keyword, pass, ...note };
+	return { notEmpty: true, maxThreeSentences, sharesKeyword, sentences, ...checkAnswer(answer), keyword, pass, ...note };
 }
 
 /**

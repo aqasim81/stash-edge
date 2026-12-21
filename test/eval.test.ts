@@ -32,7 +32,8 @@
  * - `summarise` (the `evaluateSamples` dependency) returns `Promise<{ answer: string | null; summary: string | null }>`
  *   (`summaryAnswer` in `src/summary.ts`); the fallback rule is unchanged (next model when `summary` is `null`).
  * - `checkSummary(summary, title, answer?)` adds `answerSentences` (sentences of `answerText(answer)`, 0 without one),
- *   `answerMaxThreeSentences` (`1 <= answerSentences <= 3`) and `cut` (`answerSentences > sentences`); `pass` unchanged.
+ *   `answerMaxThreeSentences` (`1 <= answerSentences <= 3`) and `cut` (true when the app's three-sentence cut,
+ *   `firstSentences`, dropped text from the answer; the 600-character cut alone does not count); `pass` unchanged.
  * - `passRates` adds `answerMaxThreeSentences` (a rate over evaluated samples) and `cut` (a count).
  * - `evalReport` adds the row `| Model answer at most three sentences (before the cut; not in "All checks") | n% |`, the
  *   line `Answers cut to three sentences: <cut> of <evaluated>.` and an `Answer sentences` column after `Sentences`.
@@ -769,6 +770,18 @@ describe('#48 checkSummary(summary, title, answer): the model answer before the 
 		const check = checkSummary(shortened, title, long);
 		expect(check.sentences).toBeLessThan(3);
 		expect(check).toMatchObject({ answerSentences: 3, answerMaxThreeSentences: true, cut: false });
+	});
+
+	it('three long sentences and a trailing fragment without end punctuation (stopped at max_tokens) are not cut', () => {
+		// sentenceCount counts the fragment (4), but firstSentences finds only 3 ends and keeps it all; only the
+		// 600-character cut shortens it, which lowers the summary's sentence count.
+		const long = `Cloudflare runs your code ${'and scales it '.repeat(28)}today. It is ${'very '.repeat(60)}fast. It is cheap. And then the model stopped at`;
+		expect(long.length).toBeGreaterThan(600);
+		const shortened = cleanSummary(long);
+		expect(shortened?.endsWith('…')).toBe(true);
+		const check = checkSummary(shortened, title, long);
+		expect(check.sentences).toBeLessThan(4);
+		expect(check).toMatchObject({ answerSentences: 4, answerMaxThreeSentences: false, cut: false });
 	});
 
 	it('"A. B. C. D" (summary the same) counts 4 in both and is not cut', () => {

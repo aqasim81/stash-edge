@@ -88,8 +88,8 @@ string | null }>`: today's body of `summarise` (same gateway check, call, error 
     unchanged (next model when `summary` is `null` or on an error). The result of the model that answered is kept.
   - `checkSummary(summary, title, answer?)` adds `answerSentences: number` (`sentenceCount(answerText(answer))`, 0 for
     none or blank), `answerMaxThreeSentences: boolean` (`answerSentences >= 1 && answerSentences <= MAX_SENTENCES`, so
-    no answer fails, like the summary checks) and `cut: boolean` (`answerSentences > sentences`, the summary's count:
-    true only when the clean step really dropped sentences; `"A. B. C. D"` counts 4 in both and is not cut). `pass` is
+    no answer fails, like the summary checks) and `cut: boolean` (`firstSentences(text) !== text` on the answer text:
+    true only when the app's three-sentence cut really dropped text; `"A. B. C. D"` is not cut; see Auto-decision 7). `pass` is
     unchanged: not empty, at most three sentences in the summary the app keeps, and a title keyword (Auto-decision 1).
     The report row's label says a sample without an answer counts as a fail.
   - `passRates` adds `answerMaxThreeSentences` (share of evaluated samples with `check.answerMaxThreeSentences`; a
@@ -190,7 +190,13 @@ test/tsconfig.json` may fail on the new names (`noAutolink`, `answerText`, `summ
 MAX_SENTENCES && answerSentences > sentences`, with a test of a long three-sentence answer through the real
    `cleanSummary`. Why: the 600-character cut can end the summary mid-sentence and lower its count, which the plan's
    `answerSentences > sentences` counted as a three-sentence cut, against the report's Notes. Alternative: count
-   sentences of `firstSentences(answerText(answer))` instead (needs a new export from `src/summary.ts`).
+   sentences of `firstSentences(answerText(answer))` instead (needs a new export from `src/summary.ts`). Replaced by 7.
+7. **Review: `cut` calls the app's own `firstSentences`** (code-review finding). What: `cut =
+firstSentences(answerText(answer)) !== answerText(answer)`, with `firstSentences` exported from `src/summary.ts`,
+   and a test of three long sentences plus an unpunctuated fragment over 600 characters (`cut: false`). Why: rule 6
+   still counted that answer as cut, because `sentenceCount` counts the fragment but `firstSentences` finds only three
+   sentence ends and keeps it all; only the 600-character cut shortened it. Alternative: count sentence ends with the
+   same regular expression in `src/eval.ts` (a second copy that could drift from the app).
 
 ## Review notes
 
@@ -206,7 +212,7 @@ Verdict: PLAN NEEDS CHANGES. Must fix (all fixed in the plan):
 3. Auto-decision 1 must name the conflict with the issue's "stop with BLOCKED" and leave the product question open for
    Ahmad. Fixed.
 
-Suggestions taken: `cut = answerSentences > sentences`; a Prettier round-trip test; slice 1 wording on `tsc`; DoH URLs
+Suggestions taken: `cut = answerSentences > sentences` (later replaced, Auto-decisions 6 and 7); a Prettier round-trip test; slice 1 wording on `tsc`; DoH URLs
 in `fetchedUrls`; a `dns_unavailable` case; the unreadable title through `escapePageText`.
 
 ### Plan review 2 (plan-reviewer, 2026-12-21)

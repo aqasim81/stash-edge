@@ -68,7 +68,7 @@ function plainText(text: string): string {
 }
 
 /** Keeps the first `MAX_SENTENCES` sentences; a sentence ends at `.`, `!` or `?` followed by whitespace or the end. */
-function firstSentences(text: string): string {
+export function firstSentences(text: string): string {
 	const ends = [...text.matchAll(/[.!?]+(?=\s|$)/g)];
 	if (ends.length <= MAX_SENTENCES) return text;
 	const last = ends[MAX_SENTENCES - 1];
