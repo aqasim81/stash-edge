@@ -84,6 +84,13 @@ describe('readSearch(readReply(res)): messages for the search errors (#6)', () =
 		expect(reply.message).toBe('Search is not available right now.');
 	});
 
+	it('maps too_many_requests to "Too many searches. Wait a minute and try again." (#35)', async () => {
+		const reply = await readSearchReply(Response.json({ error: 'too_many_requests' }, { status: 429 }));
+
+		expect(reply.ok).toBe(false);
+		expect(reply.message).toBe('Too many searches. Wait a minute and try again.');
+	});
+
 	it('keeps the readReply message for another error and for a reply that is not JSON', async () => {
 		expect((await readSearchReply(Response.json({ error: 'not_found' }, { status: 404 }))).message).toBe('Error: not_found');
 		expect((await readSearchReply(new Response('<html>502</html>', { status: 502 }))).message).toBe(

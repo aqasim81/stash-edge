@@ -113,10 +113,11 @@ function runModel(ai: Ai, model: SummaryModel, messages: ChatMessage[], options:
  * Asks `model` for a summary of the page through AI Gateway `gatewayId` (metadata `linkId`) and returns the cleaned
  * text, or `null` for an empty answer. Logs `summary_saved` or `summary_empty`; errors from the binding are thrown,
  * a permanent one (`isPermanentAiError`) as a `NonRetryableError` with the same message, so the step does not retry.
- * Throws `no_ai_gateway` without calling the model when `gatewayId` is empty, so no call bypasses the gateway.
+ * Throws `no_ai_gateway` (a `NonRetryableError`: a missing setting does not get better with retries) without calling
+ * the model when `gatewayId` is empty, so no call bypasses the gateway.
  */
 export async function summarise(ai: Ai, model: SummaryModel, gatewayId: string, linkId: string, page: PageText): Promise<string | null> {
-	if (!gatewayId) throw new Error('no_ai_gateway');
+	if (!gatewayId) throw new NonRetryableError('no_ai_gateway');
 	let result: unknown;
 	try {
 		result = await runModel(ai, model, summaryMessages(page), { gateway: { id: gatewayId, metadata: { linkId } } });

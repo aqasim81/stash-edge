@@ -77,6 +77,8 @@ const PROD_VALUES = [
 	'stash-links-dlq',
 	'process-link',
 	'1001',
+	'1003',
+	'1005',
 	'stash-edge',
 	'stash-screenshots',
 	'stash-search',
@@ -129,9 +131,9 @@ function leafValues(value: unknown): string[] {
 }
 
 describe('wrangler.jsonc environments: staging and production each declare their own bindings', () => {
-	const expected = ['DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'SAVE_LIMITER'];
+	const expected = ['DB', 'LINKS_QUEUE', 'PROCESS_LINK', 'REINDEX_LIMITER', 'SAVE_LIMITER', 'SEARCH_LIMITER'];
 
-	it('the top level declares DB, LINKS_QUEUE, PROCESS_LINK and SAVE_LIMITER', () => {
+	it('the top level declares DB, LINKS_QUEUE, PROCESS_LINK, REINDEX_LIMITER, SAVE_LIMITER and SEARCH_LIMITER', () => {
 		expect(bindingNames(config)).toEqual(expected);
 	});
 
@@ -386,5 +388,62 @@ describe('wrangler.jsonc: SEARCH_INDEX (Vectorize) and CACHE (KV) bindings (#6)'
 	it('the production KV id is in PROD_VALUES, so the previews check covers it', () => {
 		expect(PROD_CACHE_ID).not.toBe('');
 		expect(PROD_VALUES).toContain(PROD_CACHE_ID);
+	});
+});
+
+/** Returns the rate limiter bound under `name`. */
+function namedLimiter(b: Bindings | undefined, name: string): RateLimitEntry | undefined {
+	return b?.ratelimits?.find((r) => r.name === name);
+}
+
+describe('wrangler.jsonc: SEARCH_LIMITER and REINDEX_LIMITER rate limiters (#35)', () => {
+	const previews = staging?.previews;
+	const blocks = [
+		['top level', config],
+		['production', production],
+		['staging', staging],
+		['previews', previews],
+	] as const;
+
+	it('SEARCH_LIMITER allows 10 a minute (simple { limit: 10, period: 60 }) in every block', () => {
+		for (const [label, b] of blocks) expect(namedLimiter(b, 'SEARCH_LIMITER')?.simple, label).toEqual({ limit: 10, period: 60 });
+	});
+
+	it('SEARCH_LIMITER is namespace 1003 at the top level and in production, 1004 in staging and previews', () => {
+		expect(namedLimiter(config, 'SEARCH_LIMITER')?.namespace_id).toBe('1003');
+		expect(namedLimiter(production, 'SEARCH_LIMITER')?.namespace_id).toBe('1003');
+		expect(namedLimiter(staging, 'SEARCH_LIMITER')?.namespace_id).toBe('1004');
+		expect(namedLimiter(previews, 'SEARCH_LIMITER')?.namespace_id).toBe('1004');
+	});
+
+	it('REINDEX_LIMITER allows 1 a minute (simple { limit: 1, period: 60 }) in every block', () => {
+		for (const [label, b] of blocks) expect(namedLimiter(b, 'REINDEX_LIMITER')?.simple, label).toEqual({ limit: 1, period: 60 });
+	});
+
+	it('REINDEX_LIMITER is namespace 1005 at the top level and in production, 1006 in staging and previews', () => {
+		expect(namedLimiter(config, 'REINDEX_LIMITER')?.namespace_id).toBe('1005');
+		expect(namedLimiter(production, 'REINDEX_LIMITER')?.namespace_id).toBe('1005');
+		expect(namedLimiter(staging, 'REINDEX_LIMITER')?.namespace_id).toBe('1006');
+		expect(namedLimiter(previews, 'REINDEX_LIMITER')?.namespace_id).toBe('1006');
+	});
+
+	it('production limiters equal the top level (a bare deploy changes nothing)', () => {
+		expect(namedLimiter(production, 'SEARCH_LIMITER')).toEqual(namedLimiter(config, 'SEARCH_LIMITER'));
+		expect(namedLimiter(production, 'REINDEX_LIMITER')).toEqual(namedLimiter(config, 'REINDEX_LIMITER'));
+		expect(production?.ratelimits).toEqual(config.ratelimits);
+	});
+
+	it("the three limiters' namespace ids are all different in each block (bindings that share an id share counters)", () => {
+		for (const [label, b] of blocks) {
+			const ids = ['SAVE_LIMITER', 'SEARCH_LIMITER', 'REINDEX_LIMITER'].map((name) => namedLimiter(b, name)?.namespace_id);
+			for (const id of ids) expect(id, `${label}: a limiter has no namespace_id`).toEqual(expect.any(String));
+			expect(new Set(ids).size, `${label}: ${ids.join(', ')}`).toBe(3);
+		}
+	});
+
+	it('no production limiter id (1001, 1003, 1005) appears in previews', () => {
+		const ids = (previews?.ratelimits ?? []).map((r) => r.namespace_id);
+		expect(ids.length).toBe(3);
+		for (const prod of ['1001', '1003', '1005']) expect(ids).not.toContain(prod);
 	});
 });

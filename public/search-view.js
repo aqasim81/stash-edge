@@ -2,6 +2,7 @@
 const SEARCH_MESSAGES = {
 	bad_query: 'Type what you are looking for.',
 	search_unavailable: 'Search is not available right now.',
+	too_many_requests: 'Too many searches. Wait a minute and try again.',
 };
 
 /**

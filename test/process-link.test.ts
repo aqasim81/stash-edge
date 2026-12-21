@@ -36,6 +36,7 @@ const STEP = {
 	markDone: 'mark done',
 	markFailed: 'mark failed',
 	removeObjects: 'remove objects',
+	removeVector: 'remove vector',
 } as const;
 
 /** A mocked step: its result, or the error it throws on every attempt. */
@@ -53,6 +54,7 @@ type StepMocks = {
 	summariseFallback?: StepMock;
 	embed?: StepMock;
 	index?: StepMock;
+	removeVector?: StepMock;
 };
 
 /** The summary the summary steps return by default (an object, never a bare null: Miniflare needs a truthy mock). */
@@ -92,6 +94,8 @@ async function mockOutsideSteps(m: Modifier, id: string, url: string, mocks: Ste
 		// The search index steps (#6): never reach Workers AI or Vectorize.
 		[STEP.embed, mocks.embed ?? { result: DEFAULT_EMBEDDING }],
 		[STEP.index, mocks.index ?? { result: { indexed: id } }],
+		// The vector removal on the failure path (#35): never reaches Vectorize.
+		[STEP.removeVector, mocks.removeVector ?? { result: { removed: id } }],
 	];
 	for (const [name, mock] of all) {
 		if ('error' in mock) await m.mockStepError({ name }, mock.error);
@@ -885,5 +889,105 @@ describe('ProcessLink Workflow: the search index (#6: done includes the search i
 		const link = await getLink(id);
 		expect(link?.status).toBe('done');
 		expect(link?.summary).toBeNull();
+	});
+});
+
+describe('ProcessLink Workflow: a failed embed or index still fails the link (#35, criterion 2: kept, PRD 7)', () => {
+	it('does not run remove vector after embed failed for good, because index never returned', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-embed-no-remove-vector-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-embed-no-remove-vector', {
+			embed: { error: new Error('AiGatewayError: 3040: out of capacity') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		await stepResult(instance, STEP.removeObjects);
+		await expectNoResult(instance, STEP.removeVector);
+	});
+
+	it('does not run remove vector after index failed for good, because index never returned', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-index-no-remove-vector-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-index-no-remove-vector', {
+			index: { error: new Error('VECTOR_UPSERT_ERROR: index unavailable') },
+		});
+
+		expect((await getLink(id))?.status).toBe('failed');
+		await stepResult(instance, STEP.removeObjects);
+		await expectNoResult(instance, STEP.removeVector);
+	});
+
+	it('does not run remove vector for a link that ends done', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-done-no-remove-vector-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-done-no-remove-vector');
+
+		expect((await getLink(id))?.status).toBe('done');
+		await expectNoResult(instance, STEP.removeVector);
+	});
+});
+
+describe('ProcessLink Workflow: the vector of a link that fails after index is removed (#35)', () => {
+	it('runs remove vector, which returns { removed: id }, when mark done fails for good after index', async () => {
+		const fetchSpy = mockSiteverify(true);
+		const id = 'workflow-remove-vector-1';
+
+		await using instance = await runLink(id, 'https://example.com/workflow-remove-vector', {}, async (m) => {
+			await m.mockStepError({ name: STEP.markDone }, new Error('D1 unavailable'));
+		});
+
+		expect(await stepResult(instance, STEP.index)).toEqual({ indexed: id });
+		expect(await stepResult(instance, STEP.removeVector)).toEqual({ removed: id });
+		await stepResult(instance, STEP.removeObjects);
+		expect((await getLink(id))?.status).toBe('failed');
+		expectOnlySiteverify(fetchSpy, 0);
+	});
+
+	it('still runs remove objects and remove vector when mark done and mark failed both fail for good after index', async () => {
+		mockSiteverify(true);
+		const id = 'workflow-remove-vector-mark-failed-throws-1';
+		const url = 'https://example.com/workflow-remove-vector-mark-failed-throws';
+		for (const key of linkKeys(id)) await env.SCREENSHOTS.put(key, `object ${key}`);
+		await insertLink(id, url);
+
+		await using instance = await introspectWorkflowInstance(env.PROCESS_LINK, id);
+		await instance.modify(async (m) => {
+			await m.disableSleeps(PACING_SLEEPS);
+			await mockOutsideSteps(m, id, url);
+			await m.mockStepError({ name: STEP.markDone }, new Error('D1 unavailable'));
+			await m.mockStepError({ name: STEP.markFailed }, new Error('D1 unavailable'));
+		});
+		await env.PROCESS_LINK.create({ id, params: { linkId: id, url } });
+		// markFailed rethrows the mark failed error after its finally block, so the instance ends errored.
+		await instance.waitForStatus('errored');
+
+		expect(await stepResult(instance, STEP.removeVector)).toEqual({ removed: id });
+		for (const key of linkKeys(id)) expect(await env.SCREENSHOTS.get(key), key).toBeNull();
+	});
+
+	it('logs vector_not_removed with the linkId when remove vector fails for good; the link stays failed and the instance completes', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const id = 'workflow-remove-vector-fails-1';
+
+		// runLink returns only after the instance reached `complete`.
+		await using instance = await runLink(
+			id,
+			'https://example.com/workflow-remove-vector-fails',
+			{ removeVector: { error: new Error('VECTOR_DELETE_ERROR: unavailable') } },
+			async (m) => {
+				await m.mockStepError({ name: STEP.markDone }, new Error('D1 unavailable'));
+			},
+		);
+
+		const link = await getLink(id);
+		expect(link?.status).toBe('failed');
+		await stepResult(instance, STEP.removeObjects);
+		const notRemoved = loggedLines(spies.warn).filter((line) => line.event === 'vector_not_removed');
+		expect(notRemoved.length).toBeGreaterThan(0);
+		expect(notRemoved[0].linkId).toBe(id);
 	});
 });

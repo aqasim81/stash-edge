@@ -55,6 +55,16 @@
 			"namespace_id": "1001",
 			"simple": { "limit": 20, "period": 60 },
 		},
+		{
+			"name": "SEARCH_LIMITER",
+			"namespace_id": "1003",
+			"simple": { "limit": 10, "period": 60 },
+		},
+		{
+			"name": "REINDEX_LIMITER",
+			"namespace_id": "1005",
+			"simple": { "limit": 1, "period": 60 },
+		},
 	],
 	"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 	"queues": {
@@ -115,6 +125,16 @@
 					"namespace_id": "1001",
 					"simple": { "limit": 20, "period": 60 },
 				},
+				{
+					"name": "SEARCH_LIMITER",
+					"namespace_id": "1003",
+					"simple": { "limit": 10, "period": 60 },
+				},
+				{
+					"name": "REINDEX_LIMITER",
+					"namespace_id": "1005",
+					"simple": { "limit": 1, "period": 60 },
+				},
 			],
 			"workflows": [{ "name": "process-link", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 			"queues": {
@@ -158,6 +178,16 @@
 					"namespace_id": "1002",
 					"simple": { "limit": 20, "period": 60 },
 				},
+				{
+					"name": "SEARCH_LIMITER",
+					"namespace_id": "1004",
+					"simple": { "limit": 10, "period": 60 },
+				},
+				{
+					"name": "REINDEX_LIMITER",
+					"namespace_id": "1006",
+					"simple": { "limit": 1, "period": 60 },
+				},
 			],
 			"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
 			"queues": {
@@ -197,6 +227,16 @@
 						"name": "SAVE_LIMITER",
 						"namespace_id": "1002",
 						"simple": { "limit": 20, "period": 60 },
+					},
+					{
+						"name": "SEARCH_LIMITER",
+						"namespace_id": "1004",
+						"simple": { "limit": 10, "period": 60 },
+					},
+					{
+						"name": "REINDEX_LIMITER",
+						"namespace_id": "1006",
+						"simple": { "limit": 1, "period": 60 },
 					},
 				],
 				"workflows": [{ "name": "process-link-staging", "binding": "PROCESS_LINK", "class_name": "ProcessLink" }],
