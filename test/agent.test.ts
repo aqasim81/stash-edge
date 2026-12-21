@@ -592,4 +592,32 @@ describe('StashAgent chat: end to end, a queued question from one tab is refused
 			expect(stored.length).toBeLessThanOrEqual(1);
 		},
 	);
+
+	/** The SDK awaits before it queues a turn, so the second frame must be refused by the agent's own passed-ids set. */
+	it(
+		'two frames with the same new id sent back to back on one socket: the second is refused, the first is answered and stored once',
+		{ timeout: 30_000 },
+		async () => {
+			const spies = spyOnConsole();
+			const link = await insertDoneLink('Same socket guide');
+			await injectChatFakes('Same socket answer [1].', link.id);
+			const socket = await connect();
+			const id = `u-${uniqueId()}`;
+			const reqOne = `req-${uniqueId()}`;
+			const textOne = `first text ${uniqueId()}`;
+
+			socket.ws.send(JSON.stringify(chatRequestFrame(reqOne, [userMessage(id, textOne)])));
+			socket.ws.send(JSON.stringify(chatRequestFrame(`req-${uniqueId()}`, [userMessage(id, `second text ${uniqueId()}`)])));
+
+			expect(await socket.next((f) => f.type === 'chat_error', 5000)).toEqual({ type: 'chat_error', error: 'refused' });
+			await socket.next((f) => f.type === 'cf_agent_use_chat_response' && f.id === reqOne && f.done === true, 15_000);
+			expect(streamedText(socket.frames, reqOne)).toContain('Same socket answer [1].');
+			expect(socket.frames.filter((f) => f.type === 'chat_error')).toEqual([{ type: 'chat_error', error: 'refused' }]);
+			expect(allLoggedLines(spies).filter((line) => line.event === 'chat_frame_refused').length).toBeGreaterThan(0);
+			const stored = await runInDurableObject(await ownerStub(), (instance: StashAgent) =>
+				instance.messages.filter((m) => m.id === id).map((m) => m.parts),
+			);
+			expect(stored).toEqual([[{ type: 'text', text: textOne }]]);
+		},
+	);
 });

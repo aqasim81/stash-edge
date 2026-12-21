@@ -21,7 +21,8 @@ export type LinkStatus = 'queued' | 'processing' | 'done' | 'failed';
 /**
  * One chat agent per owner (Agents SDK, a SQLite Durable Object). It holds the page's hibernatable WebSockets: the
  * Workflow calls `notify` over RPC and every open tab gets the link's new status; the same socket carries the "Ask
- * your stash" chat, whose messages the SDK keeps in SQLite. No state lives in class fields (hibernation).
+ * your stash" chat, whose messages the SDK keeps in SQLite. No lasting state lives in class fields (hibernation);
+ * `passedIds` only bridges a gap while a turn is in flight.
  */
 // The SDK's default env type `Cloudflare.Env` (equal to `Env`; the test project adds its own bindings to it).
 export class StashAgent extends AIChatAgent {
@@ -35,20 +36,29 @@ export class StashAgent extends AIChatAgent {
 	maxPersistedMessages = 50;
 
 	/**
+	 * Question ids this instance has already passed to the SDK. The SDK awaits before it queues a turn, and a running
+	 * turn stores its question only later, so in that gap an id is neither stored nor queued. In memory only: the
+	 * object hibernates only when no turn is in flight, so losing the set is harmless.
+	 */
+	private readonly passedIds = new Set<string>();
+
+	/**
 	 * Wraps the SDK's message handler (installed by the base constructor, which handles chat frames before any
 	 * override) so a frame longer than `MAX_FRAME_CHARS`, or any frame other than a chat request with one user question,
 	 * is refused before the SDK saves it. The SDK also accepts `clear` and `messages` frames and stored assistant
 	 * messages from any tab; `/api/live` has no auth until Access, so those must not reach it. A question whose id is
-	 * already stored or still queued (`_queuedMessageIds()`, a waiting turn's question) is refused too, so a tab cannot
-	 * overwrite a stored or queued turn.
+	 * already stored, still queued (`_queuedMessageIds()`, a waiting turn's question) or already passed on
+	 * (`passedIds`) is refused too, so a tab cannot overwrite a stored or queued turn.
 	 */
 	constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
 		super(ctx, env);
 		const handle = this.onMessage.bind(this);
 		this.onMessage = (connection: Connection, message: WSMessage) => {
 			if (tooLarge(message)) return refuseFrame(connection, message);
-			const knownIds = new Set([...this.messages.map((m) => m.id), ...this._queuedMessageIds()]);
-			if (!isQuestionFrame(message, knownIds)) return refuseOther(connection);
+			const knownIds = new Set([...this.messages.map((m) => m.id), ...this._queuedMessageIds(), ...this.passedIds]);
+			const id = questionId(message, knownIds);
+			if (id === null) return refuseOther(connection);
+			this.passedIds.add(id);
 			return handle(connection, message);
 		};
 	}
@@ -110,7 +120,7 @@ function parseJson(text: unknown): unknown {
 	}
 }
 
-/** Whether a UI message is a new user message (a string id not in `knownIds`, stored or queued) made only of text parts. */
+/** Whether a UI message is a new user message (a string id not in `knownIds`) made only of text parts. */
 function isNewUserText(message: unknown, knownIds: Set<string>): boolean {
 	const m = message as { id?: unknown; role?: unknown; parts?: unknown } | null;
 	if (typeof m?.id !== 'string' || knownIds.has(m.id)) return false;
@@ -119,16 +129,16 @@ function isNewUserText(message: unknown, knownIds: Set<string>): boolean {
 }
 
 /**
- * Whether a socket frame is what the page sends: a `cf_agent_use_chat_request` whose body holds exactly one user
- * text message with a new id (not stored or queued), sent with `trigger: 'submit-message'` (the page sends only the
- * new question; the agent keeps the conversation).
+ * The question's id when a socket frame is what the page sends, else `null`: a `cf_agent_use_chat_request` whose body
+ * holds exactly one user text message with a new id (not in `knownIds`), sent with `trigger: 'submit-message'` (the
+ * page sends only the new question; the agent keeps the conversation).
  */
-function isQuestionFrame(message: WSMessage, knownIds: Set<string>): boolean {
+function questionId(message: WSMessage, knownIds: Set<string>): string | null {
 	const frame = parseJson(message) as { type?: unknown; init?: { body?: unknown } } | null;
-	if (frame?.type !== 'cf_agent_use_chat_request') return false;
-	const body = parseJson(frame.init?.body) as { messages?: unknown; trigger?: unknown } | null;
-	if (body?.trigger !== 'submit-message' || !Array.isArray(body.messages)) return false;
-	return body.messages.length === 1 && isNewUserText(body.messages[0], knownIds);
+	if (frame?.type !== 'cf_agent_use_chat_request') return null;
+	const body = parseJson(frame.init?.body) as { messages?: { id: string }[]; trigger?: unknown } | null;
+	if (body?.trigger !== 'submit-message' || !Array.isArray(body.messages) || body.messages.length !== 1) return null;
+	return isNewUserText(body.messages[0], knownIds) ? body.messages[0].id : null;
 }
 
 /** Answers any other frame with `{ type: 'chat_error', error: 'refused' }` and logs `chat_frame_refused` (no text). */
