@@ -203,7 +203,7 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
 
 ## Slices
 
-- [ ] 0. (manual) Prerequisite, Ahmad, before the build stage: add `load/` to `ALLOWED_PATHS_RE` in
+- [x] 0. (manual, done: #50 merged as e43d4f2, which added `load/` to `ALLOWED_PATHS_RE` and the rule 6 code pattern) Prerequisite, Ahmad, before the build stage: add `load/` to `ALLOWED_PATHS_RE` in
       `scripts/auto/run_issue.sh`, and to the code pattern in `.claude/hooks/commit-gate.mjs` (recommended, so
       `load/*.js` is committed only after simplify and review, rule 6), on `main`, like the "chore(runner): allow eval/" change (#47). Sessions cannot
       edit the runner. Without it the ship stage's commit of `load/*` stops the run ("committed files outside the
@@ -269,7 +269,7 @@ summaries in the tests use the exact `data.metrics` key shape of Design (for exa
 5. **Search p95 is reported, not given a target.** Why: PRD 6.10 sets a target only for `GET /api/links`, and search
    answers depend on the KV cache and the limiter. Alternative: invent a search target.
 
-6. **OPEN: the scripts stay in `load/`, and Ahmad allows `load/` in the runner first.** Why: PRD 6.10 and the issue's
+6. **RESOLVED (#50): the scripts stay in `load/`, and Ahmad allowed `load/` in the runner first.** Why: PRD 6.10 and the issue's
    acceptance criteria name `load/read.js` and `load/save.js`, and the runner's `ALLOWED_PATHS_RE` would stop the
    ship stage's commit. Sessions cannot change `scripts/auto/`. So the plan stage ends with
    `BLOCKED: runner does not allow load/`; the run continues after Ahmad's one-line runner change on `main`.
