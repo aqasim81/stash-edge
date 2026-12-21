@@ -429,15 +429,28 @@ export function fakeVector(value = 0.01, length = VECTOR_LENGTH): number[] {
 	return Array<number>(length).fill(value);
 }
 
+/** The Workflow steps that notify the owner's StashAgent of a status change (#8). */
+export const NOTIFY_STEPS = ['notify processing', 'notify done', 'notify failed'] as const;
+
+/** What `mockOutsideStepsOk` mocks besides the outside services: `notify: false` lets the notify steps reach the real agent (#8). */
+export type OutsideStepsOptions = { notify?: boolean };
+
 /**
  * Mocks the ProcessLink steps that call outside services (DNS over HTTPS, Browser Run, the site, Workers AI,
  * Vectorize) with successes, so a test that starts real Workflow instances never reaches DoH, the local Chrome,
  * Workers AI or Vectorize. The fallback steps are mocked too, in case they run. The summary steps (#5) return
  * `{ summary: 'A summary.' }`; `embed` (#6) returns `{ vector }` and `index` returns `{ indexed: <linkId> }` (both
- * objects, so the mock is always used); `remove vector` (#35) returns `{ removed: <linkId> }`. The two pacing sleeps
- * are disabled by name.
+ * objects, so the mock is always used); `remove vector` (#35) returns `{ removed: <linkId> }`; `embed (title only)`
+ * (#8) returns `{ vector }`; the notify steps (#8) return `{ notified: true }` unless `options.notify` is false. The two
+ * pacing sleeps are disabled by name.
  */
-export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'screenshots/test.jpg', linkId = 'test-link'): Promise<void> {
+export async function mockOutsideStepsOk(
+	m: StepMocker,
+	title: string,
+	key = 'screenshots/test.jpg',
+	linkId = 'test-link',
+	options: OutsideStepsOptions = {},
+): Promise<void> {
 	const finalUrl = 'https://example.com/';
 	await m.disableSleeps(PACING_SLEEPS);
 	// The DNS steps return the host they checked; Miniflare uses a mocked result only when it is truthy.
@@ -455,6 +468,100 @@ export async function mockOutsideStepsOk(m: StepMocker, title: string, key = 'sc
 	await m.mockStepResult({ name: 'index' }, { indexed: linkId });
 	// The vector removal on the failure path (#35).
 	await m.mockStepResult({ name: 'remove vector' }, { removed: linkId });
+	// The title-only embedding after a Guardrails block (#8).
+	await m.mockStepResult({ name: 'embed (title only)' }, { vector: fakeVector() });
+	// The live updates (#8): the owner's StashAgent is a real local Durable Object; mocked unless a case needs a broadcast.
+	if (options.notify !== false) {
+		for (const name of NOTIFY_STEPS) await m.mockStepResult({ name }, { notified: true });
+	}
+}
+
+/** A frame received on the live socket: parsed JSON, or the raw data when it is not JSON. */
+export type Frame = Record<string, unknown>;
+
+/** A WebSocket opened through `GET /api/live`, with every frame it received (#8). */
+export type LiveSocket = {
+	ws: WebSocket;
+	/** Every frame received so far, in order. */
+	frames: Frame[];
+	/** Resolves with the first frame (already received or still to come) that matches; rejects after `ms`. */
+	next(match: (frame: Frame) => boolean, ms?: number): Promise<Frame>;
+	/** Waits `ms` and returns the frames that match (to check that nothing was sent). */
+	settle(match: (frame: Frame) => boolean, ms?: number): Promise<Frame[]>;
+	close(): void;
+};
+
+/** Parses one WebSocket message: JSON objects as they are, anything else as `{ raw }`. */
+function parseFrame(data: unknown): Frame {
+	if (typeof data !== 'string') return { raw: data };
+	try {
+		const parsed: unknown = JSON.parse(data);
+		return parsed && typeof parsed === 'object' ? (parsed as Frame) : { raw: parsed };
+	} catch {
+		return { raw: data };
+	}
+}
+
+/** Wraps an accepted WebSocket so a test can wait for frames, ignoring the frames the SDK sends on connect. */
+export function liveSocket(ws: WebSocket): LiveSocket {
+	const frames: Frame[] = [];
+	const waiters = new Set<() => void>();
+	ws.addEventListener('message', (event) => {
+		frames.push(parseFrame(event.data));
+		for (const wake of [...waiters]) wake();
+	});
+	const next = (match: (frame: Frame) => boolean, ms = 5000): Promise<Frame> =>
+		new Promise<Frame>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const check = (): void => {
+				const found = frames.find(match);
+				if (!found) return;
+				waiters.delete(check);
+				clearTimeout(timer);
+				resolve(found);
+			};
+			timer = setTimeout(() => {
+				waiters.delete(check);
+				reject(new Error(`no matching frame within ${ms} ms; received: ${JSON.stringify(frames).slice(0, 2000)}`));
+			}, ms);
+			waiters.add(check);
+			check();
+		});
+	const settle = async (match: (frame: Frame) => boolean, ms = 300): Promise<Frame[]> => {
+		await new Promise((resolve) => setTimeout(resolve, ms));
+		return frames.filter(match);
+	};
+	const close = (): void => {
+		try {
+			ws.close(1000, 'test done');
+		} catch {
+			// Already closed.
+		}
+	};
+	return { ws, frames, next, settle, close };
+}
+
+/** Sends `GET /api/live` through the worker (with `Upgrade: websocket` unless `headers` says otherwise). */
+export function liveRequest(testEnv: Env, headers: Record<string, string> = { Upgrade: 'websocket' }, method = 'GET'): Promise<Response> {
+	const request = new IncomingRequest('https://stash.test/api/live', { method, headers });
+	return Promise.resolve(handler.fetch(request, testEnv, createExecutionContext()));
+}
+
+/**
+ * Opens the owner's live socket through `GET /api/live` (the worker picks the agent), accepts it and returns it.
+ * Throws when the worker does not answer 101 with a WebSocket.
+ */
+export async function openLive(testEnv: Env = env, extraHeaders: Record<string, string> = {}): Promise<LiveSocket> {
+	const res = await liveRequest(testEnv, { Upgrade: 'websocket', ...extraHeaders });
+	const ws = res.webSocket;
+	if (res.status !== 101 || !ws) throw new Error(`GET /api/live answered ${res.status} without a WebSocket`);
+	ws.accept();
+	return liveSocket(ws);
+}
+
+/** Matches the status frame `{ type: 'link_status', linkId, status }` the agent broadcasts (#8). */
+export function isLinkStatus(linkId: string, status?: string): (frame: Frame) => boolean {
+	return (frame) => frame.type === 'link_status' && frame.linkId === linkId && (status === undefined || frame.status === status);
 }
 
 /** A fake Workers KV namespace backed by a Map, with mocks to inspect `get` and `put`. */

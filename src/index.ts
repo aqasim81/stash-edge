@@ -2,6 +2,7 @@ import { screenshotKey } from './browser-run';
 import { json, notFound, badRequest } from './http';
 import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { log } from './log';
+import { handleLive, notifyLater } from './live';
 import { handleReindex } from './reindex';
 import { handleSearch } from './search';
 import { removeVector, type SearchIndex } from './search-index';
@@ -10,6 +11,7 @@ import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
 
 export { ProcessLink } from './process-link';
+export { StashAgent } from './agent';
 
 /** A row of the `links` table. */
 type Link = {
@@ -26,14 +28,16 @@ type Link = {
 /** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
 	/**
-	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex` and `GET /api/screenshots/:id`;
-	 * anything else is a 404.
+	 * Routes `GET` and `POST /api/links`, `GET /api/search`, `POST /api/reindex`, `GET /api/screenshots/:id` and
+	 * `GET /api/live` (the owner's agent socket); anything else is a 404. The SDK's agent router is not used, so no
+	 * client can open an agent by name.
 	 */
 	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);
 		const { pathname } = url;
 		const method = request.method;
 
+		if (method === 'GET' && pathname === '/api/live') return handleLive(request, env);
 		if (method === 'GET' && pathname === '/api/links') return listLinks(env);
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env, ctx);
 		if (method === 'GET' && pathname === '/api/search') return handleSearch(request, env, ctx);
@@ -126,7 +130,7 @@ async function addLink(request: Request, env: Env, ctx: ExecutionContext): Promi
 		.run();
 
 	// A new row, or a `failed` one saved again, is queued; any other existing row is returned as it is.
-	if (meta.changes) await queueLink(env, id, url);
+	if (meta.changes) await queueLink(env, ctx, id, url);
 	else await requeueFailedLink(env, ctx, url);
 
 	const link = await env.DB.prepare('SELECT * FROM links WHERE url = ?').bind(url).first<Link>();
@@ -149,7 +153,7 @@ async function requeueFailedLink(env: Env, ctx: ExecutionContext, url: string): 
 	if (!meta.changes) return;
 	if (old) ctx.waitUntil(removeOldVector(env.SEARCH_INDEX, old.id));
 	log('info', 'link_requeued', { linkId: id });
-	await queueLink(env, id, url);
+	await queueLink(env, ctx, id, url);
 }
 
 /** Removes a re-saved link's old vector; a failure is only logged (`vector_not_removed`), never thrown. */
@@ -163,12 +167,14 @@ async function removeOldVector(index: SearchIndex, linkId: string): Promise<void
 
 /**
  * Sends a link to the queue; if the send fails, the row is marked `failed` with the reason, so it does not stay
- * `queued`. Never throws: if the mark fails too, the row stays `queued` and `mark_failed_error` is logged.
+ * `queued`. Never throws: if the mark fails too, the row stays `queued` and `mark_failed_error` is logged. A queued
+ * link is announced to the open tabs (`queued`) inside `ctx.waitUntil()`.
  */
-async function queueLink(env: Env, linkId: string, url: string): Promise<void> {
+async function queueLink(env: Env, ctx: ExecutionContext, linkId: string, url: string): Promise<void> {
 	try {
 		await env.LINKS_QUEUE.send({ linkId, url } satisfies LinkMessage);
 		log('info', 'link_saved', { linkId });
+		notifyLater(ctx, env, linkId, 'queued');
 	} catch (e) {
 		const error = `queue_send_failed: ${(e as Error).message}`;
 		await markQueuedLinkFailed(env.DB, linkId, error);

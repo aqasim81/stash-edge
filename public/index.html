@@ -13,6 +13,8 @@
 			.muted { color: #666; font-size: 14px; }
 			.summary { color: #444; font-size: 14px; margin: 4px 0; }
 			.score { color: #666; font-size: 13px; font-variant-numeric: tabular-nums; }
+			#conversation li { white-space: pre-wrap; }
+			#conversation .user { font-weight: 600; }
 		</style>
 		<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 	</head>
@@ -29,6 +31,12 @@
 			<button>Search</button>
 		</form>
 		<ul id="results"></ul>
+		<h2>Ask your stash <span id="live" class="muted">connecting…</span></h2>
+		<ol id="conversation"></ol>
+		<form id="chat">
+			<input id="question" type="text" maxlength="500" aria-label="Question" placeholder="What did I save about…?" required />
+			<button>Ask</button>
+		</form>
 		<ul id="links"></ul>
 
 		<script type="module" src="/app.js"></script>

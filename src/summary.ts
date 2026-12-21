@@ -48,7 +48,7 @@ export function responseText(result: unknown): string | null {
 }
 
 /** Removes reasoning: a `<think>…</think>` block, text before a lone `</think>`, or everything after an open `<think>`. */
-function dropReasoning(text: string): string {
+export function dropReasoning(text: string): string {
 	const closed = text.replace(/<think>[\s\S]*?<\/think>/g, '');
 	const end = closed.lastIndexOf('</think>');
 	const afterEnd = end >= 0 ? closed.slice(end + '</think>'.length) : closed;
@@ -97,9 +97,27 @@ export function cleanSummary(raw: string | null): string | null {
  */
 const PERMANENT_AI_ERROR = /\b(?:3036|5028|5035)\b|daily free allocation|was deprecated on|requires Workers Paid/;
 
-/** Whether a Workers AI error message is a permanent error (see `PERMANENT_AI_ERROR`). */
+/**
+ * An AI Gateway Guardrails block, as documented: `AiGatewayError: 2016: Prompt blocked due to security configurations`
+ * (2017 for a response). The code must be a whole number followed later by "blocked", so a year such as 2016 in an
+ * unrelated message does not match.
+ */
+const GUARDRAILS_BLOCK = /\b(2016|2017)\b[\s\S]*?blocked/i;
+
+/** The Guardrails code (2016 prompt, 2017 response) of an AI error message, or `null` when it is no block. */
+export function guardrailsCode(message: string): 2016 | 2017 | null {
+	const match = GUARDRAILS_BLOCK.exec(message);
+	return match ? (Number(match[1]) as 2016 | 2017) : null;
+}
+
+/** Whether an AI error message is a Guardrails block (2016 or 2017); a retry would be blocked again. */
+export function isBlockedByGuardrails(message: string): boolean {
+	return guardrailsCode(message) !== null;
+}
+
+/** Whether a Workers AI error message is a permanent error (see `PERMANENT_AI_ERROR`, and Guardrails blocks). */
 export function isPermanentAiError(message: string): boolean {
-	return PERMANENT_AI_ERROR.test(message);
+	return PERMANENT_AI_ERROR.test(message) || isBlockedByGuardrails(message);
 }
 
 /** Calls `model` with the input shape it declares, so `AiModelList` type-checks each call. */

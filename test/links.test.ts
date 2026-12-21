@@ -1,3 +1,4 @@
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SITEVERIFY_TIMEOUT_MS } from '../src/turnstile';
@@ -7,6 +8,8 @@ import {
 	allLoggedLines,
 	fetchedUrls,
 	insertLink,
+	isLinkStatus,
+	openLive,
 	updateFailingDb,
 	type Link,
 	callFetch,
@@ -391,6 +394,86 @@ describe('POST /api/links: re-saving a failed link', () => {
 		expect(events).toContain('mark_failed_error');
 		expect(events).toContain('queue_send_failed');
 		expectOnlySiteverify(fetchSpy, 1);
+	});
+});
+
+/**
+ * A `STASH_AGENT` namespace whose every method throws, so the save handler's notify rejects (#8). `then` stays
+ * undefined, so the namespace is never mistaken for a promise.
+ */
+function brokenAgentNamespace(): DurableObjectNamespace {
+	return new Proxy(
+		{},
+		{
+			get: (_target, prop) =>
+				typeof prop === 'string' && prop !== 'then'
+					? () => {
+							throw new Error('agent unavailable in test');
+						}
+					: undefined,
+		},
+	) as DurableObjectNamespace;
+}
+
+describe('POST /api/links: tells the open tabs a new link is queued (#8)', () => {
+	it('calls ctx.waitUntil with a notify for queued, and a socket open through GET /api/live receives it', async () => {
+		mockSiteverify(true);
+		spyOnConsole();
+		const t = makeTestEnv();
+		const socket = await openLive(t.env);
+		try {
+			const ctx = createExecutionContext();
+			const waitUntil = vi.spyOn(ctx, 'waitUntil');
+			const request = new IncomingRequest('https://stash.test/api/links', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.1' },
+				body: JSON.stringify({ url: 'https://example.com/live-queued', token: 'ok' }),
+			});
+
+			const res = await handler.fetch(request, t.env, ctx);
+			await waitOnExecutionContext(ctx);
+
+			expect(res.status).toBe(201);
+			const { link } = await res.json<{ link: Link }>();
+			expect(waitUntil).toHaveBeenCalled();
+			expect(await socket.next(isLinkStatus(link.id, 'queued'))).toEqual({ type: 'link_status', linkId: link.id, status: 'queued' });
+		} finally {
+			socket.close();
+		}
+	});
+
+	it('still answers 201 and logs notify_failed with the linkId when the notify rejects', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		// Cast: STASH_AGENT is added to `Env` by `wrangler types` once the binding exists (#8).
+		const testEnv = { ...t.env, STASH_AGENT: brokenAgentNamespace() } as unknown as Env;
+
+		const res = await postLink(testEnv, { url: 'https://example.com/live-notify-fails', token: 'ok' });
+
+		expect(res.status).toBe(201);
+		const { link } = await res.json<{ link: Link }>();
+		expect(link.status).toBe('queued');
+		expect(t.send).toHaveBeenCalledTimes(1);
+		const failed = allLoggedLines(spies).filter((line) => line.event === 'notify_failed');
+		expect(failed.length).toBeGreaterThan(0);
+		expect(failed[0].linkId).toBe(link.id);
+		expect(failed[0].status).toBe('queued');
+	});
+
+	it('does not notify for an existing done link saved again (nothing was queued)', async () => {
+		mockSiteverify(true);
+		const spies = spyOnConsole();
+		const t = makeTestEnv();
+		const url = 'https://example.com/live-done-again';
+		await insertLink('live-done-again-1', url, '2020-01-01T00:00:00.000Z');
+		await env.DB.prepare("UPDATE links SET status = 'done' WHERE id = ?").bind('live-done-again-1').run();
+		const testEnv = { ...t.env, STASH_AGENT: brokenAgentNamespace() } as unknown as Env;
+
+		const res = await postLink(testEnv, { url, token: 'ok' });
+
+		expect(res.status).toBe(200);
+		expect(allLoggedLines(spies).some((line) => line.event === 'notify_failed')).toBe(false);
 	});
 });
 

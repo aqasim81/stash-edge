@@ -1,6 +1,7 @@
 import { NonRetryableError } from 'cloudflare:workflows';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import summarySource from '../src/summary.ts?raw';
+import * as summaryModule from '../src/summary';
 import {
 	cleanSummary,
 	FALLBACK_MODEL,
@@ -437,6 +438,87 @@ describe('isPermanentAiError(message) (#32)', () => {
 		['an empty message', ''],
 	])('is false for %s', (_label, text) => {
 		expect(isPermanentAiError(text)).toBe(false);
+	});
+});
+
+/**
+ * The exports the plan for #8 adds to `src/summary.ts`, typed here so this file compiles before they exist:
+ * the Guardrails check and the exported `dropReasoning` (used by the chat).
+ */
+type PlannedSummary = {
+	isBlockedByGuardrails: (message: string) => boolean;
+	dropReasoning: (text: string) => string;
+};
+
+/** `src/summary.ts` with the exports of #8. */
+const planned = summaryModule as unknown as typeof summaryModule & PlannedSummary;
+
+/** AI Gateway Guardrails blocks (#8): 2016 a blocked prompt, 2017 a blocked response. */
+const GUARDRAILS_MESSAGES: [label: string, message: string][] = [
+	['2016 (prompt blocked)', 'AiGatewayError: 2016: Prompt blocked due to security configurations'],
+	['2017 (response blocked)', 'AiGatewayError: 2017: Response blocked due to security configurations'],
+];
+
+/** Messages that are not a Guardrails block. */
+const NOT_GUARDRAILS_MESSAGES: [label: string, message: string][] = [
+	['20160 (not the whole number 2016)', 'AiGatewayError: 20160: something else'],
+	['20170 (not the whole number 2017)', 'AiGatewayError: 20170: something else'],
+	['a gateway 429', '429 Too Many Requests'],
+	['3040 (capacity)', 'AiGatewayError: 3040: Capacity temporarily exceeded, please try again'],
+	['an empty message', ''],
+];
+
+describe('isBlockedByGuardrails(message) (#8)', () => {
+	it.each(GUARDRAILS_MESSAGES)('is true for %s', (_label, text) => {
+		expect(planned.isBlockedByGuardrails(text)).toBe(true);
+	});
+
+	it.each(NOT_GUARDRAILS_MESSAGES)('is false for %s', (_label, text) => {
+		expect(planned.isBlockedByGuardrails(text)).toBe(false);
+	});
+});
+
+describe('isPermanentAiError: a Guardrails block is permanent, a retry is blocked again (#8)', () => {
+	it.each(GUARDRAILS_MESSAGES)('is true for %s', (_label, text) => {
+		expect(isPermanentAiError(text)).toBe(true);
+	});
+
+	it.each([
+		['20160', 'AiGatewayError: 20160: something else'],
+		['a gateway 429', '429 Too Many Requests'],
+	])('is false for %s', (_label, text) => {
+		expect(isPermanentAiError(text)).toBe(false);
+	});
+});
+
+describe('summarise(): a Guardrails block is not retried (#8)', () => {
+	it.each(GUARDRAILS_MESSAGES)('rejects with a NonRetryableError that keeps the message for %s', async (_label, text) => {
+		spyOnConsole();
+		const { ai, run } = aiAnswering({ throws: new Error(text) });
+
+		const error: unknown = await summarise(ai, SUMMARY_MODEL, 'stash', 'link-blocked-1', PAGE).then(
+			() => null,
+			(e: unknown) => e,
+		);
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toBe(text);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('dropReasoning(text) is exported for the chat (#8)', () => {
+	it('removes a <think> block', () => {
+		expect(planned.dropReasoning('<think>Let me think.</think>The answer [1].').trim()).toBe('The answer [1].');
+	});
+
+	it('removes reasoning before a lone </think> and after an open <think>', () => {
+		expect(planned.dropReasoning('Reasoning.</think>The answer.').trim()).toBe('The answer.');
+		expect(planned.dropReasoning('The answer. <think>more').trim()).toBe('The answer.');
+	});
+
+	it('keeps text without reasoning, line breaks included', () => {
+		expect(planned.dropReasoning('Line one.\nLine two.')).toBe('Line one.\nLine two.');
 	});
 });
 
