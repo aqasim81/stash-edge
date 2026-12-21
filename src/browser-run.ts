@@ -29,12 +29,14 @@ export async function savePage(bucket: R2Bucket, linkId: string, markdown: strin
  */
 export async function takeScreenshot(browser: BrowserRun, bucket: R2Bucket, linkId: string, url: string): Promise<string> {
 	assertFetchable(new URL(url));
-	const res = await browser.quickAction('screenshot', {
-		url,
-		viewport: { width: 1280, height: 800 },
-		gotoOptions: GOTO_OPTIONS,
-		screenshotOptions: { type: 'jpeg', quality: 70 },
-	});
+	const res = await callBrowserRun(() =>
+		browser.quickAction('screenshot', {
+			url,
+			viewport: { width: 1280, height: 800 },
+			gotoOptions: GOTO_OPTIONS,
+			screenshotOptions: { type: 'jpeg', quality: 70 },
+		}),
+	);
 	if (!res.ok) throw await browserRunError(res);
 	const type = res.headers.get('content-type') ?? '';
 	if (!type.startsWith('image/jpeg')) {
@@ -59,7 +61,7 @@ type MarkdownReply = { success?: boolean; result?: unknown; meta?: { status?: nu
  */
 export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: string, url: string): Promise<PageText> {
 	assertFetchable(new URL(url));
-	const res = await browser.quickAction('markdown', { url, gotoOptions: GOTO_OPTIONS });
+	const res = await callBrowserRun(() => browser.quickAction('markdown', { url, gotoOptions: GOTO_OPTIONS }));
 	if (!res.ok) throw await browserRunError(res);
 
 	const reply = await res.json<MarkdownReply>().catch(() => null);
@@ -68,7 +70,7 @@ export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: st
 	if (typeof reply.result !== 'string') throw new NonRetryableError('browser_run_bad_reply: no result');
 
 	// The browser follows redirects itself; refuse a page that ended on a blocked host (the local Chrome of `wrangler
-	// dev` can reach localhost). The screenshot reply has no final URL, so it relies on the first-URL check only.
+	// dev` can reach localhost). The screenshot reply has no final URL; its image is served only for a `done` link.
 	if (reply.meta?.finalUrl) assertFetchable(parseFinalUrl(reply.meta.finalUrl));
 
 	const status = reply.meta?.status;
@@ -80,6 +82,18 @@ export async function readPage(browser: BrowserRun, bucket: R2Bucket, linkId: st
 	await savePage(bucket, linkId, reply.result);
 	log('info', 'page_saved', { linkId, chars: reply.result.length });
 	return pageText(reply.result, reply.meta?.title);
+}
+
+/**
+ * Runs a quick action. An exception from the binding itself (for example a lost connection) becomes a retryable
+ * `browser_run_unavailable` error, so the step retries and the page step can still fall back.
+ */
+async function callBrowserRun(run: () => Promise<Response>): Promise<Response> {
+	try {
+		return await run();
+	} catch (e) {
+		throw new Error(`browser_run_unavailable: ${(e as Error).message}`, { cause: e });
+	}
 }
 
 /** Parses the reply's final URL; a malformed one throws NonRetryableError `browser_run_bad_reply`, so the fallback runs. */

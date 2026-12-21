@@ -374,6 +374,15 @@ the pull request. A decision marked OPEN stopped the run.
     background while the code was written, so the tests were committed after they were already green, not while they
     failed. They were written from the plan's tests table, not from the code. Alternative: wait for the test-writer
     before writing any code.
+16. **Review: an exception from the `BROWSER` binding becomes `browser_run_unavailable`** (retryable). Why: a lost
+    connection inside the binding had no `browser_run_` prefix, so the page fallback never ran. Alternative: fall back
+    on every page-step error except `HTTP 4xx` and `blocked_*`.
+17. **Review: `GET /api/screenshots/:id` serves an image only when a `links` row with that id has that
+    `screenshot_key`** (set by `mark done`). Why: the screenshot reply has no final URL, so the image of a page that
+    redirected to a blocked host was left in R2 and served for the failed link, on the page path and on the fallback
+    path. One bound D1 query per image closes every case where it is served. Alternatives: delete the screenshot in
+    `mark failed` (a second service in that step), or request interception in a Puppeteer session. Kept as decisions 4 and 7: a failed screenshot still fails the link, and the Free-plan rate
+    limit is still met with retries only (both in the pull request's follow-ups).
 
 ## Follow-ups
 

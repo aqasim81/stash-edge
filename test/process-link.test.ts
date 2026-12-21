@@ -160,6 +160,7 @@ describe('ProcessLink Workflow: Browser Run failed, the fallback takes over', ()
 		['browser_run_422', new NonRetryableError('browser_run_422: HTML to Markdown conversion failed')],
 		['browser_run_bad_reply', new NonRetryableError('browser_run_bad_reply: success false')],
 		['browser_run_503 (after its retries)', new Error('browser_run_503: service unavailable')],
+		['browser_run_unavailable (after its retries)', new Error('browser_run_unavailable: Network connection lost.')],
 	])('runs fetch page (fallback) and convert page (fallback) after %s and ends done with the fallback title', async (label, error) => {
 		const fetchSpy = mockSiteverify(true);
 		const id = `workflow-fallback-${label.split(' ')[0]}`;

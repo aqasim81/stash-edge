@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IncomingRequest, callFetch, makeTestEnv, mockFetch, uniqueId } from './helpers';
+import { IncomingRequest, callFetch, insertLink, makeTestEnv, mockFetch, setLinkStatus, uniqueId } from './helpers';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -9,9 +9,16 @@ afterEach(() => {
 /** A few bytes that start like a JPEG file. */
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
-/** Stores a screenshot for `id` in the local R2 bucket, as the screenshot step does. */
+/** Stores a screenshot for `id` in the local R2 bucket, as the screenshot step does (no link row). */
 async function putScreenshot(id: string, bytes: Uint8Array = JPEG): Promise<void> {
 	await env.SCREENSHOTS.put(`screenshots/${id}.jpg`, bytes, { httpMetadata: { contentType: 'image/jpeg' } });
+}
+
+/** Stores a screenshot for `id` and a `done` link row that points to it, as `mark done` leaves them. */
+async function putDoneLink(id: string): Promise<void> {
+	await putScreenshot(id);
+	await insertLink(id, `https://example.com/${id}`);
+	await env.DB.prepare("UPDATE links SET status = 'done', screenshot_key = ? WHERE id = ?").bind(`screenshots/${id}.jpg`, id).run();
 }
 
 /**
@@ -35,7 +42,7 @@ describe('GET /api/screenshots/:id', () => {
 	it('serves the stored image with 200, image/jpeg, an etag, private caching, nosniff and the same bytes', async () => {
 		const fetchSpy = mockFetch();
 		const id = uniqueId();
-		await putScreenshot(id);
+		await putDoneLink(id);
 
 		const res = await request(makeTestEnv().env, `/api/screenshots/${id}`);
 
@@ -56,6 +63,26 @@ describe('GET /api/screenshots/:id', () => {
 		expect(res.status).toBe(404);
 		expect(await res.json()).toEqual({ error: 'not_found' });
 		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['no link row', async (id: string) => putScreenshot(id)],
+		[
+			'a failed link row (screenshot_key NULL)',
+			async (id: string) => {
+				await putScreenshot(id);
+				await insertLink(id, `https://example.com/${id}`);
+				await setLinkStatus(id, 'failed');
+			},
+		],
+	])('gives 404 for a stored screenshot with %s', async (_label, setUp) => {
+		const id = uniqueId();
+		await setUp(id);
+
+		const res = await request(makeTestEnv().env, `/api/screenshots/${id}`);
+
+		expect(res.status).toBe(404);
+		expect(await res.json()).toEqual({ error: 'not_found' });
 	});
 
 	it('gives 404 for an id that is not a UUID, without reaching R2, even when such a key exists', async () => {

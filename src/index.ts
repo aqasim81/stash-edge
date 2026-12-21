@@ -162,11 +162,15 @@ const LINK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * Serves a link's screenshot from the private R2 bucket. Only a UUID is turned into the fixed key, so no raw path
- * reaches R2; an id that is not a UUID, or a missing object, gives 404.
+ * reaches R2, and only for a link row that points to it (`done`), so the image of a link that failed (for example
+ * after a redirect to a blocked host) is never served. Anything else gives 404.
  */
 async function serveScreenshot(env: Env, id: string): Promise<Response> {
 	if (!LINK_ID.test(id)) return notFound();
-	const object = await env.SCREENSHOTS.get(screenshotKey(id));
+	const key = screenshotKey(id);
+	const row = await env.DB.prepare('SELECT 1 FROM links WHERE id = ? AND screenshot_key = ?').bind(id, key).first();
+	if (!row) return notFound();
+	const object = await env.SCREENSHOTS.get(key);
 	if (!object) return notFound();
 
 	const headers = new Headers();

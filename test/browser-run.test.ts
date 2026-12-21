@@ -306,6 +306,21 @@ describe('readPage()', () => {
 		expect(await listKeys(bucket(), `pages/${id}`)).toEqual([]);
 	});
 
+	it.each(['screenshot', 'markdown'] as const)(
+		'turns an exception from the binding (%s) into a retryable browser_run_unavailable error',
+		async (action) => {
+			const id = uniqueId();
+			const { browser } = fakeBrowser({ [action]: { throws: new Error('Network connection lost.') } });
+			const url = 'https://example.com/lost';
+
+			const run = action === 'screenshot' ? takeScreenshot(browser, bucket(), id, url) : readPage(browser, bucket(), id, url);
+			const error = await rejection(run);
+
+			expect(error).not.toBeInstanceOf(NonRetryableError);
+			expect(error.message).toBe('browser_run_unavailable: Network connection lost.');
+		},
+	);
+
 	it('accepts a page whose redirects ended on a public URL (meta.finalUrl)', async () => {
 		const id = uniqueId();
 		const { browser } = fakeBrowser({
