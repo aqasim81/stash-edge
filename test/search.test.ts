@@ -417,7 +417,9 @@ describe('GET /api/search: the same query within 5 minutes is answered from KV',
 
 	it('writes the cache inside ctx.waitUntil(): the response resolves while the put never settles', async () => {
 		spyOnConsole();
-		const t = searchEnv();
+		const id = uniqueId();
+		await insertRow(id);
+		const t = searchEnv({ matches: [{ id, score: 0.5 }] });
 		t.cache.put.mockImplementation(() => new Promise<void>(() => undefined));
 		const waited: Promise<unknown>[] = [];
 		const waitUntil = vi.fn((promise: Promise<unknown>) => {
@@ -458,13 +460,29 @@ describe('GET /api/search: the same query within 5 minutes is answered from KV',
 
 	it('still answers 200 when the KV put rejects, and logs search_cache_write_failed', async () => {
 		const spies = spyOnConsole();
-		const t = searchEnv();
+		const id = uniqueId();
+		await insertRow(id);
+		const t = searchEnv({ matches: [{ id, score: 0.5 }] });
 		t.cache.put.mockImplementation(() => Promise.reject(new Error('KV PUT failed: 429 Too Many Requests')));
 
 		const res = await search(t.env, 'kv put fails');
 
 		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ query: 'kv put fails', results: [] });
+		const body = await res.json<SearchBody>();
+		expect(body.results.map((result) => result.id)).toEqual([id]);
 		expect(allLoggedLines(spies).some((line) => line.event === 'search_cache_write_failed')).toBe(true);
+	});
+
+	it('does not cache an answer without results, so a link indexed later shows up on the next search', async () => {
+		spyOnConsole();
+		const t = searchEnv();
+
+		const first = await search(t.env, 'nothing yet');
+		const second = await search(t.env, 'nothing yet');
+
+		expect(first.headers.get('x-stash-cache')).toBe('miss');
+		expect(second.headers.get('x-stash-cache')).toBe('miss');
+		expect(t.cache.put).not.toHaveBeenCalled();
+		expect(t.run).toHaveBeenCalledTimes(2);
 	});
 });

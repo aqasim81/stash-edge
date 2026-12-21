@@ -99,7 +99,8 @@ async function writeCache(cache: KVNamespace, key: string, answer: SearchAnswer)
 /**
  * `GET /api/search?q=`: 400 `bad_query` for a missing, empty or too long query; a cached answer from KV
  * (`x-stash-cache: hit`); else a fresh search (`x-stash-cache: miss`) whose answer is written to KV inside
- * `ctx.waitUntil()`. Anything the search throws answers 503 `search_unavailable`. The query text is never logged.
+ * `ctx.waitUntil()`. An answer without results is not cached, so a link indexed a minute later shows up on the next
+ * search. Anything the search throws answers 503 `search_unavailable`. The query text is never logged.
  */
 export async function handleSearch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 	const query = normaliseQuery(new URL(request.url).searchParams.get('q'));
@@ -121,7 +122,7 @@ export async function handleSearch(request: Request, env: Env, ctx: ExecutionCon
 	}
 
 	const answer: SearchAnswer = { query, results };
-	ctx.waitUntil(writeCache(env.CACHE, key, answer));
+	if (results.length > 0) ctx.waitUntil(writeCache(env.CACHE, key, answer));
 	log('info', 'search', { cache: 'miss', results: results.length });
 	return json(answer, 200, { 'x-stash-cache': 'miss' });
 }
