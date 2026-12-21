@@ -131,6 +131,15 @@ Write one line per decision: what, why, what the alternative was. These are the 
 - `STAGING_ENABLED` gates the staging and preview jobs (#3): the copied workflow stays green until the staging setup is
   done. Alternative: reuse `DEPLOY_ENABLED`.
 - The new workflow ships as `docs/ci/ci.yml` for Ahmad to copy (#3): sessions cannot write `.github/`.
+- `preview-cleanup` treats "preview not found" as done (#26): a pull request closed before its preview existed no
+  longer turns the cleanup red; any other error still does. The not-found text is not documented, so the step matches
+  a few wordings; an unknown wording stays red. Alternative: `continue-on-error: true`, which hides real failures such
+  as a bad token; or a `preview list` check first, which the docs do not offer.
+- Staging drift is fixed by a documented reset by hand (#26): drop the tables of `my-stash-staging` (and
+  `d1_migrations`), then apply `migrations/` from `main` ("Staging reset" in Commands for Ahmad). Staging data is
+  disposable. Alternative: a disposable D1 database per pull request, which needs D1 create and delete rights for the
+  CI token, a generated config per preview and more CI steps; or Time Travel, which also rolls back `main`'s later
+  migrations.
 
 - All issues in one go (2026-12-18): `scripts/auto/run_all.sh` runs the issues in dependency order and turns on
   GitHub auto-merge for each finished pull request, so GitHub merges once the required check `check` is green and the

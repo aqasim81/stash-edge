@@ -135,11 +135,11 @@ fail until slice 2.
 
 ## Slices
 
-- [ ] 1. The test-writer writes the tests in the table above (changes to `test/delivery-ci.test.ts`, new
+- [x] 1. The test-writer writes the tests in the table above (changes to `test/delivery-ci.test.ts`, new
       `test/delivery-progress.test.ts`). Only `test/` is committed (`test: failing tests for #26`) while the ci.yml
       tests fail. `npm run check` stays green (no missing modules).
-- [ ] 2. `docs/ci/ci.yml`: the cleanup step as in Design, and the staging drift comments. `delivery-ci` tests green.
-- [ ] 3. PROGRESS.md decisions log (two lines). `npm run check` and `npm test -- --run` pass.
+- [x] 2. `docs/ci/ci.yml`: the cleanup step as in Design, and the staging drift comments. `delivery-ci` tests green.
+- [x] 3. PROGRESS.md decisions log (two lines). `npm run check` and `npm test -- --run` pass.
 - [ ] 4. (manual) Ahmad, after the merge: copy `docs/ci/ci.yml` to `.github/workflows/ci.yml` (the #3 row; if it was
       copied already, copy it again). Open a pull request, close it without approving its `preview` run, approve
       `preview-cleanup`: the job is green with the notice "had no preview". If it is red with another "not found"
@@ -177,6 +177,9 @@ the pull request. A decision marked OPEN stopped the run.
    `continue-on-error: true` (hides real errors).
 4. **The reset lives as one row in PROGRESS.md "Commands for Ahmad"**, not in README.md: it is a command for Ahmad, and
    README describes the app. Alternative: a README section.
+5. **Ship: simplify skipped.** Why: the change touches only docs (`docs/ci/ci.yml`, PROGRESS.md, the plan) and tests,
+   and the simplify skill says to skip such changes. The reviewer found nothing must-fix; its suggestion to narrow
+   the not-found pattern waits for the real wording from slice 4. Alternative: run simplify on the YAML step.
 
 ## Review notes
 
