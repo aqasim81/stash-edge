@@ -138,6 +138,13 @@ Done, with offline tests (`test/eval.test.ts`, `test/eval-config.test.ts`, the R
   target, and exits 1 under the target. The committed report is a "Not run yet" placeholder.
 - Open: Ahmad's first run (Commands for Ahmad, 16). Not confirmed by the docs: `toMarkdown` with a Blob and the
   `gateway` option through `getPlatformProxy`; the run finds out.
+- Follow-ups (fu7, #48): the report also checks the model's answer before `cleanSummary` cuts it ("Model answer at most
+  three sentences", an `Answer sentences` column, "Answers cut to three sentences: n of m"; not in "All checks").
+- Follow-ups (fu7, #48): `readSamplePage` resolves every hop's host with DoH (`assertPublicHost`, through
+  `fetchPage`'s optional `checkHost`) before it fetches; a name that points at a private address is `unreadable` with
+  `blocked_address`.
+- Follow-ups (fu7, #48): page-derived text in the report (title, summary, reason) gets `&` → `&amp;` and a zero-width
+  space inside every autolink trigger (`://`, `www.`, `@`), so it renders on GitHub without live links or mentions.
 
 ### 15. Analytics Engine: built (#10)
 
@@ -350,6 +357,15 @@ Write one line per decision: what, why, what the alternative was. These are the 
   `prettier --check .`. Alternative: list it in `.prettierignore`.
 - Page text in the eval report is escaped for Markdown, including backslash, `[` and `]` (#7 review): a sample page
   cannot put a link, an image or HTML into the committed doc. Alternative: a code block per summary.
+- The model's answer before the cut is reported, not added to "All checks" (fu7, #48): PRD 6.8 checks the summary the
+  user sees, and the cut count still shows when the model ignores the three-sentence instruction. Open for Ahmad: should
+  it count toward the 90% target? Alternative: count the raw answer in `pass`.
+- A zero-width space inside `://`, `www.` and around `@` (after `&` → `&amp;`) against GitHub autolinks in page text
+  (fu7, #48): by cmark-gfm's source a backslash or entity stops `:` and `www.` but not the email `@`. Alternative: code
+  spans for page text, or no summary column.
+- `fetchPage` takes an optional `checkHost`, which only the eval passes (`assertPublicHost`) (fu7, #48): one redirect
+  loop with the SSRF checks; the Workflow keeps checking the final address in its own step, without DoH calls per hop.
+  Alternative: the check in the Workflow too, or an eval-only fetch loop.
 
 - Analytics Engine SQL REST API with a read-only token as a Worker secret (#10): what PRD 6.7 and the issue name, with
   documented median functions. Alternative: the Analytics SQL Workers binding (no token; beta, own dialect).

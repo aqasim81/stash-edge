@@ -147,11 +147,16 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<stri
  * DoH afterwards (`check final address`). Today the deployed runtime refuses names that resolve to private
  * addresses, locally nothing does. If the Worker ever gets private network reach, resolve and check every address
  * before each hop, and never send page fetches through a `vpc_networks` or `vpc_services` binding.
+ *
+ * `checkHost`, when given, is awaited with each hop's hostname after that check and before the hop's fetch; the eval
+ * passes `assertPublicHost`, so a name resolving to a private address throws before it is fetched. Time of check
+ * only: `fetch` looks the name up again (DNS rebinding). The Workflow passes nothing.
  */
-export async function fetchPage(url: string): Promise<{ html: string; finalUrl: string }> {
+export async function fetchPage(url: string, checkHost?: (hostname: string) => Promise<void>): Promise<{ html: string; finalUrl: string }> {
 	let current = new URL(url);
 	for (let redirects = 0; ; redirects++) {
 		assertFetchable(current);
+		await checkHost?.(current.hostname);
 		const res = await fetch(current.href, { redirect: 'manual', headers: { 'user-agent': USER_AGENT } });
 		const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get('location') : null;
 		if (location) {

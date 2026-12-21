@@ -114,17 +114,17 @@ string | null }>`: today's body of `summarise` (same gateway check, call, error 
 
 ## Slices
 
-- [ ] 1. test-writer: the tests in the table, committed while failing. Lint and format are green; `tsc -p
+- [x] 1. test-writer: the tests in the table, committed while failing. Lint and format are green; `tsc -p
 test/tsconfig.json` may fail on the new names (`noAutolink`, `answerText`, `summaryAnswer`, the new check
       fields) until slices 2 to 4 add them, as with earlier issues' failing tests.
-- [ ] 2. Follow-up 3: `noAutolink` and `escapePageText` in `src/eval.ts`, used in `sampleRow` and the unreadable list.
+- [x] 2. Follow-up 3: `noAutolink` and `escapePageText` in `src/eval.ts`, used in `sampleRow` and the unreadable list.
       Tests of row 3 green.
-- [ ] 3. Follow-up 2: `checkHost` in `fetchPage`; `readSamplePage` passes `assertPublicHost`; doc comments of both name
+- [x] 3. Follow-up 2: `checkHost` in `fetchPage`; `readSamplePage` passes `assertPublicHost`; doc comments of both name
       the limit. Tests of row 2 green; `test/process-link.test.ts` and `test/page-fallback*` unchanged and green.
-- [ ] 4. Follow-up 1: `answerText` and `summaryAnswer` in `src/summary.ts`; `EvalDeps`, `checkSummary`, `passRates`,
+- [x] 4. Follow-up 1: `answerText` and `summaryAnswer` in `src/summary.ts`; `EvalDeps`, `checkSummary`, `passRates`,
       `evalReport` in `src/eval.ts`; `eval/summary.eval.ts` uses `summaryAnswer`. Tests of row 1 green;
       `npm run check` (includes `tsc -p eval/tsconfig.json`) and `npm test -- --run` green.
-- [ ] 5. PROGRESS.md: under "16. Summary evaluation" one line per follow-up (fu7, #48); decisions-log lines for
+- [x] 5. PROGRESS.md: under "16. Summary evaluation" one line per follow-up (fu7, #48); decisions-log lines for
       Auto-decisions 1 to 3 (ship stage, with the rest of the docs).
 - [ ] 6. (manual) After the merge, check the escape against GitHub's renderer:
       in the next `docs/eval-report.md` pull request (Commands for Ahmad, 16), open the report on GitHub and check that
@@ -174,6 +174,23 @@ test/tsconfig.json` may fail on the new names (`noAutolink`, `answerText`, `summ
    SSRF checks stays the only one (`MAX_REDIRECTS`, `assertFetchable`, 512 KB cap); the Workflow is not slowed by DoH
    calls per hop, which its deployed runtime does not need (error 1016). Alternative: pass `assertPublicHost` in the
    Workflow too (stricter, 2 more outside calls per hop in a retried step), or a separate eval-only fetch loop.
+
+4. **Build: one test expectation corrected.** What: in `test/eval.test.ts` "counts the answer without <think> blocks
+   and Markdown markers", the expected `answerSentences: 4, cut: true` became `3, cut: false`. Why: by the plan's
+   `answerText` (= `plainText(dropReasoning(raw))`, which joins lines with a space) the heading `## Summary` joins
+   the next line ("Summary Cloudflare runs your code."), so the answer has three sentences; the case still shows that
+   the four `<think>` sentences are not counted. Alternative: make `plainText` end a heading line as a sentence,
+   which would change `cleanSummary`'s output for the app.
+5. **Build: slice 5 done in build session 2** (PROGRESS.md section 16 and decisions log; the fu7 row in Commands for
+   Ahmad was already there), so every non-manual slice is ticked before the ship stage. The answer
+   row sits after "All checks" in the pass-rates table, with the cut line below it. The `EvaluatedResult` does not
+   keep the raw answer (only its counts in `check`), so the report never prints it. The Prettier round-trip test runs
+   in the Workers pool (`prettier/standalone`) and passes, so Prettier keeps every U+200B and `&amp;`.
+6. **Ship: `cut` needs more than three sentences in the answer** (reviewer must-fix). What: `cut = answerSentences >
+MAX_SENTENCES && answerSentences > sentences`, with a test of a long three-sentence answer through the real
+   `cleanSummary`. Why: the 600-character cut can end the summary mid-sentence and lower its count, which the plan's
+   `answerSentences > sentences` counted as a three-sentence cut, against the report's Notes. Alternative: count
+   sentences of `firstSentences(answerText(answer))` instead (needs a new export from `src/summary.ts`).
 
 ## Review notes
 

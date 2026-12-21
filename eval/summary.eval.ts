@@ -8,7 +8,7 @@ import { format, resolveConfig } from 'prettier';
 import { expect, test } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import { assertGateway, evalReport, evaluateSamples, parseSampleUrls, passRates, readSamplePage } from '../src/eval';
-import { summarise } from '../src/summary';
+import { summaryAnswer } from '../src/summary';
 
 /** The bindings of `eval/wrangler.jsonc`. */
 type EvalEnv = { AI: Ai; AI_GATEWAY: string };
@@ -31,7 +31,7 @@ test('summaries of the sample URLs pass all checks at least 90% of the time', as
 		const samples = parseSampleUrls(readFileSync(CHECKLIST, 'utf8'));
 		const results = await evaluateSamples(samples, {
 			readPage: (url) => readSamplePage(env.AI, url),
-			summarise: (model, linkId, page) => summarise(env.AI, model, gateway, linkId, page),
+			summarise: (model, linkId, page) => summaryAnswer(env.AI, model, gateway, linkId, page),
 		});
 		writeFileSync(REPORT, await formatted(evalReport(results, { date: new Date(), gateway })));
 		const rates = passRates(results);

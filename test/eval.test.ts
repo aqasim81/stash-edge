@@ -58,7 +58,7 @@ import {
 	titleKeywords,
 } from '../src/eval';
 import * as evalModule from '../src/eval';
-import { FALLBACK_MODEL, SUMMARY_MODEL } from '../src/summary';
+import { cleanSummary, FALLBACK_MODEL, SUMMARY_MODEL } from '../src/summary';
 import checklist from '../docs/CHECKLIST.md?raw';
 import prettierrc from '../.prettierrc?raw';
 import { type FakePage, fakeAi, fetchedUrls, mockFetch } from './helpers';
@@ -731,8 +731,9 @@ describe('#48 checkSummary(summary, title, answer): the model answer before the 
 	});
 
 	it('counts the answer without <think> blocks and Markdown markers', () => {
+		// The four <think> sentences are dropped; `## Summary` joins the next line ("Summary Cloudflare runs…"), so 3.
 		const raw = `<think>Step one. Step two. Step three. Step four.</think>\n## Summary\n- ${summary}`;
-		expect(checkSummary(summary, title, raw)).toMatchObject({ answerSentences: 4, answerMaxThreeSentences: true, cut: true });
+		expect(checkSummary(summary, title, raw)).toMatchObject({ answerSentences: 3, answerMaxThreeSentences: true, cut: false });
 	});
 
 	it('an answer of three sentences or fewer passes the answer check and is not cut', () => {
@@ -759,6 +760,15 @@ describe('#48 checkSummary(summary, title, answer): the model answer before the 
 			cut: false,
 			pass: false,
 		});
+	});
+
+	it('a three-sentence answer shortened only by the 600-character cut is not cut', () => {
+		const long = `Cloudflare runs your code ${'and scales it '.repeat(28)}today. It is ${'very '.repeat(60)}fast. It is cheap.`;
+		const shortened = cleanSummary(long);
+		expect(shortened?.endsWith('…')).toBe(true);
+		const check = checkSummary(shortened, title, long);
+		expect(check.sentences).toBeLessThan(3);
+		expect(check).toMatchObject({ answerSentences: 3, answerMaxThreeSentences: true, cut: false });
 	});
 
 	it('"A. B. C. D" (summary the same) counts 4 in both and is not cut', () => {
