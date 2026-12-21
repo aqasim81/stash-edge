@@ -1,6 +1,7 @@
 import { readBotToken, resetBotCheck } from './bot-check.js';
 import { linkView } from './link-view.js';
 import { readReply } from './reply.js';
+import { readSearch, searchView } from './search-view.js';
 
 /** Shortcut for document.getElementById. */
 const $ = (id) => document.getElementById(id);
@@ -66,5 +67,52 @@ async function saveLink(event) {
 	await loadLinks();
 }
 
+/** One search result: a link (only for http/https URLs) or plain text, its score and its summary, never HTML. */
+function resultItem(result) {
+	const view = searchView(result);
+	const li = document.createElement('li');
+	const name = document.createElement(view.href ? 'a' : 'span');
+	name.textContent = view.text;
+	if (view.href) {
+		name.href = view.href;
+		name.rel = 'noopener noreferrer';
+	}
+	const score = document.createElement('span');
+	score.className = 'score';
+	score.textContent = ` ${view.scoreText}`;
+	li.append(name, score);
+	if (view.summary) {
+		const summary = document.createElement('p');
+		summary.className = 'summary';
+		summary.textContent = view.summary;
+		li.append(summary);
+	}
+	return li;
+}
+
+/** Shows one line of text in the result list (an empty result or an error). */
+function showResultsText(text) {
+	const li = document.createElement('li');
+	li.className = 'muted';
+	li.textContent = text;
+	$('results').replaceChildren(li);
+}
+
+/** Searches the saved links by meaning and shows the results, best first; "No matches." for an empty list. */
+async function searchLinks(event) {
+	event.preventDefault();
+	try {
+		const res = await fetch(`/api/search?q=${encodeURIComponent($('q').value)}`);
+		const reply = readSearch(await readReply(res));
+		if (!reply.ok) return showResultsText(reply.message);
+		const { results } = reply.data;
+		if (results.length === 0) return showResultsText('No matches.');
+		$('results').replaceChildren(...results.map(resultItem));
+	} catch {
+		showResultsText('Could not reach the server.');
+	}
+}
+
 $('save').addEventListener('submit', saveLink);
+$('search').addEventListener('submit', searchLinks);
 loadLinks();

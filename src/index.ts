@@ -2,6 +2,7 @@ import { screenshotKey } from './browser-run';
 import { json, notFound, badRequest } from './http';
 import { markQueuedLinkFailed, QUEUE_MAX_RETRIES } from './link-status';
 import { log } from './log';
+import { handleSearch } from './search';
 import { verifyTurnstile } from './turnstile';
 import { normaliseUrl } from './url';
 import type { LinkMessage } from './process-link';
@@ -22,14 +23,15 @@ type Link = {
 
 /** Worker entry point: the `/api/links` routes and the `stash-links` queue consumer. */
 export default {
-	/** Routes `GET` and `POST /api/links` and `GET /api/screenshots/:id`; anything else is a 404. */
-	async fetch(request, env): Promise<Response> {
+	/** Routes `GET` and `POST /api/links`, `GET /api/search` and `GET /api/screenshots/:id`; anything else is a 404. */
+	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);
 		const { pathname } = url;
 		const method = request.method;
 
 		if (method === 'GET' && pathname === '/api/links') return listLinks(env);
 		if (method === 'POST' && pathname === '/api/links') return addLink(request, env);
+		if (method === 'GET' && pathname === '/api/search') return handleSearch(request, env, ctx);
 		if (method === 'GET' && pathname.startsWith(SCREENSHOTS_PATH)) return serveScreenshot(env, pathname.slice(SCREENSHOTS_PATH.length));
 		return notFound();
 	},

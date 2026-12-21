@@ -4,6 +4,7 @@ import { removeLinkObjects } from './link-objects';
 import { log } from './log';
 import { convertPage, fetchPageHtml } from './page-fallback';
 import { assertPublicHost } from './resolve-host';
+import { embed, embeddingText, indexLink } from './search-index';
 import { FALLBACK_MODEL, SUMMARY_MODEL, summarise } from './summary';
 
 /** The queue message for one saved link. */
@@ -43,6 +44,15 @@ const CONVERT_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '10 secon
  */
 const SUMMARY_STEP: WorkflowStepConfig = { retries: { limit: 2, delay: '30 seconds', backoff: 'exponential' }, timeout: '1 minute' };
 
+/**
+ * Embedding step (Workers AI through AI Gateway): waits 30 s, 60 s, then 120 s, like the summary steps, because it
+ * shares the gateway's rate limit. Permanent Workers AI errors skip the retries (`embed` throws `NonRetryableError`).
+ */
+const EMBED_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '30 seconds', backoff: 'exponential' }, timeout: '1 minute' };
+
+/** Vectorize upsert step. */
+const INDEX_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
+
 /** Step that removes a failed link's R2 objects. */
 const REMOVE_STEP: WorkflowStepConfig = { retries: { limit: 3, delay: '2 seconds', backoff: 'exponential' }, timeout: '30 seconds' };
 
@@ -61,8 +71,9 @@ async function checkHost(host: string): Promise<string> {
 /**
  * Workflow that processes one saved link: checks the address, reads the page Markdown (Browser Run, or the fallback),
  * checks the final address, takes a screenshot of the final URL (saved to R2), summarises the page with Workers AI
- * through AI Gateway (a failed summary only leaves it empty), then marks the row `done` with its title, summary and
- * screenshot key, or `failed` and removes its R2 objects. One outside service per step; every step can
+ * through AI Gateway (a failed summary only leaves it empty), embeds title and summary and upserts the vector into
+ * Vectorize, then marks the row `done` with its title, summary and screenshot key, or `failed` and removes its R2
+ * objects. One outside service per step; every step can
  * repeat. Browser Run calls are paced for the Free plan's rate limit.
  */
 export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
@@ -87,6 +98,13 @@ export class ProcessLink extends WorkflowEntrypoint<Env, LinkParams> {
 			);
 
 			const summary = await this.summariseLink(step, linkId, page);
+
+			// Embedding and index: a failure (after the retries) fails the link, because `done` includes the search index.
+			const text = embeddingText(page.title, summary, page.text);
+			const { vector } = await step.do('embed', EMBED_STEP, async () => ({
+				vector: await embed(this.env.AI, this.env.AI_GATEWAY, text, { linkId, kind: 'link' }),
+			}));
+			await step.do('index', INDEX_STEP, () => indexLink(this.env.SEARCH_INDEX, linkId, vector));
 
 			await step.do('mark done', async () => {
 				await this.env.DB.prepare("UPDATE links SET status = 'done', title = ?, summary = ?, screenshot_key = ? WHERE id = ?")

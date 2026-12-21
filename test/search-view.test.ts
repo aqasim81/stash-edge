@@ -134,12 +134,13 @@ describe('public/index.html: the search box (#6)', () => {
 		expect(indexHtml).toMatch(/<form[^>]*\bid="search"/);
 	});
 
-	it('has an input id="q" of type="search" with maxlength="200"', () => {
+	it('has an input id="q" of type="search" with maxlength="200" and aria-label="Search"', () => {
 		const input = /<input[^>]*\bid="q"[^>]*>/.exec(indexHtml)?.[0] ?? '';
 
 		expect(input, 'no <input id="q">').not.toBe('');
 		expect(input).toContain('type="search"');
 		expect(input).toContain('maxlength="200"');
+		expect(input).toContain('aria-label="Search"');
 	});
 
 	it('the search input sits inside the search form', () => {

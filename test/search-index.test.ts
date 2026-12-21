@@ -150,11 +150,14 @@ describe('embed(ai, gatewayId, text, metadata): one Workers AI call through AI G
 		await expect(embed(ai, 'stash', 'text', { kind: 'search' })).rejects.toThrow(/embedding_empty/);
 	});
 
-	it('rejects with embedding_dimensions: 767 for a vector that is not 768 long', async () => {
+	it('rejects with embedding_dimensions: 767 for a vector that is not 768 long, as a NonRetryableError', async () => {
 		spyOnConsole();
 		const { ai } = aiAnswering({ answer: embedding([fakeVector(0.1, 767)]) });
 
-		await expect(embed(ai, 'stash', 'text', { kind: 'search' })).rejects.toThrow(/embedding_dimensions: 767/);
+		const error = await embedError(ai, 'stash', 'text', { kind: 'search' });
+
+		expect(error).toBeInstanceOf(NonRetryableError);
+		expect((error as Error).message).toMatch(/embedding_dimensions: 767/);
 	});
 
 	it('turns a permanent Workers AI error (3036) into a NonRetryableError with the same message', async () => {

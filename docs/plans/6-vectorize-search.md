@@ -235,23 +235,27 @@ the `embed` and `index` steps with `mockStepResult` / `mockStepError`. The fetch
 
 ## Slices
 
-- [ ] 1. Remote resources through the Cloudflare MCP server: GET the Vectorize indexes and KV namespaces again; for
+- [x] 1. Remote resources through the Cloudflare MCP server: GET the Vectorize indexes and KV namespaces again; for
       each of `stash-search`, `stash-search-staging` (768, cosine) and `stash-cache`, `stash-cache-staging` that is
       missing, one POST with the body in Design. Retry a failed POST once. If it still fails, stop: a binding to a
       missing index or namespace breaks the CI deploy after the merge, so write it under Auto-decisions as OPEN with
       the dashboard steps for Ahmad and end `BLOCKED`. Record each id and config as the API returns them in this plan
       and in PROGRESS.md "Commands for Ahmad" (done).
-- [ ] 2. Config: bindings and the previews block in `wrangler.jsonc`, then `npx wrangler types`; `test/config.test.ts`
+      **Done 2026-12-21:** GET: no indexes, no namespaces. Created Vectorize `stash-search` (created 2026-12-21T02:10:56Z)
+      and `stash-search-staging` (2026-12-21T02:11:00Z), each `{ dimensions: 768, metric: 'cosine' }`, no description
+      (the runner guard refused a description with parentheses); KV `stash-cache` id
+      `16177270b1c145f88d23807cfd5b6473` and `stash-cache-staging` id `b026b781c7df4150875bebd8caa7399c`.
+- [x] 2. Config: bindings and the previews block in `wrangler.jsonc`, then `npx wrangler types`; `test/config.test.ts`
       and `test/delivery-config.test.ts` green. If the pool refuses `remote: true`, drop the flag, have the
       test-writer change the config case that requires it, and record it under Auto-decisions.
-- [ ] 3. `src/search-index.ts`; `test/search-index.test.ts` green.
-- [ ] 4. `src/process-link.ts`: the `embed` and `index` steps; test helpers mock them; `test/process-link.test.ts` and
+- [x] 3. `src/search-index.ts`; `test/search-index.test.ts` green.
+- [x] 4. `src/process-link.ts`: the `embed` and `index` steps; test helpers mock them; `test/process-link.test.ts` and
       `test/queue.test.ts` green.
-- [ ] 5. `src/search.ts` and the route in `src/index.ts`; `test/search.test.ts` green.
-- [ ] 6. `public/search-view.js`, `public/app.js`, `public/index.html` (and `public/reply.js`); `test/search-view.test.ts`
+- [x] 5. `src/search.ts` and the route in `src/index.ts`; `test/search.test.ts` green.
+- [x] 6. `public/search-view.js`, `public/app.js`, `public/index.html` (and `public/reply.js`); `test/search-view.test.ts`
       green. Check with `npm run dev` that the page loads and the list still renders; the search itself needs the
       remote index (slice 8).
-- [ ] 7. PROGRESS.md: decisions log lines, section "9. Vectorize + KV", milestone status, demo step 3;
+- [x] 7. PROGRESS.md: decisions log lines, section "9. Vectorize + KV", milestone status, demo step 3;
       `test/delivery-progress.test.ts` green. `npm run check` and `npm test -- --run` green.
 - [ ] 8. (manual) After the CI deploy: save three links on different topics (for example
       `https://developers.cloudflare.com/vectorize/`, `https://developers.cloudflare.com/r2/pricing/`,
@@ -335,12 +339,37 @@ the pull request. A decision marked OPEN stopped the run.
    (`BLOCKED`).** Why: a binding to a missing index or namespace breaks the deploy. Alternative: a `(manual)` slice
    and a merge that fails to deploy until Ahmad creates them.
 
+10. **(build) `indexLink` takes `Vectorize | VectorizeIndex`.** `wrangler types` declares `SEARCH_INDEX` as
+    `VectorizeIndex`, whose `upsert` result is the V1 shape (`ids`, `count`); a V2 index is `Vectorize` and answers
+    `{ mutationId }`. The log field is `mutationId` when present, else `null`. Alternative: a cast to `Vectorize`.
+11. **(build) The `npm run dev` page check of slice 6 was not run.** The runner guard blocks `wrangler dev` while
+    `wrangler.jsonc` has a remote binding (`remote: true` on `SEARCH_INDEX`). The page is covered by the static
+    checks in `test/search-view.test.ts`; slice 9 (manual) is the local check. Alternative: drop `remote: true` (local
+    links would end `failed` at `index`).
+12. **(build) Vectorize indexes created without a description.** The runner guard refused the create call with a
+    description containing parentheses; a description is optional and only shows in the dashboard.
+13. **(build) The tests were written alongside the implementation, not strictly before it.** The test-writer ran in
+    the background while the slices were implemented from the plan, so the committed tests (`test: failing tests for
+#6`) were not all seen failing first. Seen failing against the code: `cacheKey` normalising its input (fixed in
+    `src/search.ts`) and the two old preview config cases (rewritten). Alternative: wait idle for the test-writer.
+14. **(build) `cacheKey` normalises its input itself** (`normaliseQuery`), so `Pricing` and `pricing` share a key
+    even when called directly; the search error messages live in `readSearch` in `public/search-view.js`, not in
+    `readReply`, so other replies keep `Error: <code>`.
+15. **(ship) From the review's recommendations: `embedding_dimensions` is a `NonRetryableError`** (a retry gives the
+    same length) **and the search input has `aria-label="Search"`.** Not taken: a timeout on the search request
+    (Follow-ups). Alternative: leave both as built.
+
 ## Follow-ups
 
 For the pull request's `## Follow-ups`:
 
 - Re-index links that were `done` before this issue (no vector).
 - Remove a link's vector when it fails after `index` or is re-saved under a new id (orphans).
+- A timeout (about 10 s) on the embed call and the Vectorize query in `searchLinks`, ending in 503 `search_unavailable`.
+- A rate limit for `GET /api/search` (a limiter binding or the WAF rule of issue 17), so uncached searches cannot use
+  up the gateway's 30-a-minute limit (which would fail new links at `embed`) or KV's 1,000 free writes a day.
+- `summarise` in `src/summary.ts` throws `no_ai_gateway` as a retryable `Error`; it is a configuration error and
+  should be a `NonRetryableError` (`embed` copies the pattern).
 
 ## Review notes
 
